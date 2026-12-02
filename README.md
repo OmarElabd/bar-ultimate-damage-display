@@ -73,10 +73,22 @@ For each hit it compares the final damage with what the weapon should deal to th
 - **Flanking and closed armor** are read from the unit itself (`Spring.GetUnitFlanking`, `Spring.GetUnitArmored`) and divided out exactly, so the splash share is the same whichever side a hit comes from.
 - **Healing** has no engine event for widgets: the health of units on screen is sampled four times a second, damage taken in between is added back, and the rise is shown once a second.
 
+### Special weapons
+
+Checked against every BAR unit's weapons and the game's damage gadgets. These are matched too:
+
+- Cluster munitions, split rockets and other submunitions or alternate weapons of the attacker
+- The attacker's death and self-destruct explosions (only while it is dying)
+- Chain lightning forks and burning ground (napalm) ticks: shown as plain numbers, since they are raw damage
+- Torpedoes and depth charges hitting land targets: shown as RESISTED
+- Commander D-Gun against commanders: the game sets fixed damage there, so no FLANK or SPLASH
+
+Mounted weapons only count if the target is within their range.
+
 ### Limits
 
 - Hits show as plain white numbers when the attacker isn't visible, when it died while its shot was in flight, or when none of its weapons fit (e.g. cluster sub-munitions).
-- When two of a unit's weapons could both explain a hit, it picks the one closest to normal damage, so a few real flanks are missed.
+- When two of a unit's weapons could both explain a hit, it picks the one closest to normal damage. In a simulated run over every BAR unit, about 1 in 8 real 40% splashes from units with several weapons were read as a hit from another weapon (no false labels on direct hits).
 - Weapons with `edgeEffectiveness = 1` splash at full damage, so their splash can't be told apart from a direct hit.
 - Healing is only tracked for units on screen, so a unit repaired off screen shows nothing when you scroll back to it.
 

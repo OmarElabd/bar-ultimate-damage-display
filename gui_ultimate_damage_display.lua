@@ -33,6 +33,19 @@ end
 --   * blast falloff below 1 from a weapon with a real blast radius -> SPLASH
 --   * closed armor, or an unexplained drop to 75% or less -> REDUCED
 --
+-- Damage that doesn't come straight from a mounted weapon is matched too
+-- (found by checking every BAR unit's weapon defs and the damage gadgets):
+--   * submunitions and alternate weapons: weapon defs named "<unit>_<weapon>"
+--     (cluster munitions, split rockets, underwater variants), plus the
+--     attacker's death and self-destruct explosions
+--   * chain lightning forks (spark_forkdamage): default damage x fork share
+--   * burning ground (area_onhit_damage): a fixed amount per tick
+--   * torpedoes and depth charges against land targets (land_damage_mult):
+--     reduced, shown as RESISTED
+--   * commander D-Gun against commanders: the gadget sets the listed damage,
+--     so flanking and armor are not applied
+-- Forks and burn ticks are raw damage (no armor class) and show as plain hits.
+--
 -- Healing has no engine event for widgets: health of units on screen is
 -- sampled, damage taken in between is added back, and the rise is shown.
 --
@@ -269,6 +282,7 @@ local spGetUnitTeam = Spring.GetUnitTeam
 local spGetUnitAllyTeam = Spring.GetUnitAllyTeam
 local spGetUnitHealth = Spring.GetUnitHealth
 local spGetUnitLastAttacker = Spring.GetUnitLastAttacker
+local spGetUnitIsDead = Spring.GetUnitIsDead
 local spGetUnitFlanking = Spring.GetUnitFlanking
 local spGetUnitArmored = Spring.GetUnitArmored
 local spGetUnitVectors = Spring.GetUnitVectors
@@ -328,6 +342,7 @@ local function getUnitInfo(unitDefID)
 			height = (ud and ud.height) or 30,
 			-- buildings (factories, defenses, walls...) never show healing
 			isBuilding = ud ~= nil and (ud.isBuilding or ud.isFactory or ud.isImmobile) and true or false,
+			isCommander = ud ~= nil and ud.customParams ~= nil and ud.customParams.iscommander ~= nil,
 		}
 		unitInfoCache[unitDefID] = info
 	end
@@ -386,6 +401,8 @@ local function getWeaponDamages(weaponDefID)
 				base = damages[0] or 0,
 				paralyzer = (damages.paralyzeDamageTime or 0) > 0,
 				tickMult = 1,
+				range = wd.range or 0,
+				blastRadius = wd.damageAreaOfEffect or 0,
 				-- damageAreaOfEffect is a radius (half of the unit-def areaofeffect diameter)
 				splashes = (wd.damageAreaOfEffect or 0) >= MIN_SPLASH_RADIUS and (wd.edgeEffectiveness or 0) < 1,
 			}
@@ -403,6 +420,11 @@ local function getWeaponDamages(weaponDefID)
 					cached.tickMult = 1 / mathMax(1, mathFloor((wd.beamtime or 0) * GAME_SPEED))
 				end
 			end
+			local cp = wd.customParams or {}
+			cached.sparkFork = tonumber(cp.spark_forkdamage) -- chain lightning: forks deal default damage x this
+			cached.burnDamage = tonumber(cp.area_onhit_damage) -- burning ground: this much per tick
+			cached.landMult = tonumber(cp.land_damage_mult) -- against targets on land
+			cached.isDGun = wd.type == "DGun"
 			if (wd.dynDamageExp or 0) > 0 then
 				cached.dynExp = wd.dynDamageExp
 				cached.dynRange = ((wd.dynDamageRange or 0) > 0) and wd.dynDamageRange or (wd.range or 0)
@@ -415,22 +437,70 @@ local function getWeaponDamages(weaponDefID)
 	return cached
 end
 
-local function getUnitWeapons(unitDefID)
-	local list = unitWeaponsCache[unitDefID]
-	if not list then
-		list = {}
-		local ud = UnitDefs[unitDefID]
-		local seen = {}
-		for _, weapon in ipairs((ud and ud.weapons) or {}) do
-			local weaponDefID = weapon.weaponDef
-			if weaponDefID and not seen[weaponDefID] then
-				seen[weaponDefID] = true
-				list[#list + 1] = weaponDefID
+-- Weapon defs by the unit they belong to: BAR names them "<unit name>_<weapon>" (unit names can
+-- contain underscores), which also finds submunitions and alternates that are not mounted.
+local weaponsByUnitName = nil
+local function buildWeaponsByUnitName()
+	weaponsByUnitName = {}
+	for weaponDefID, wd in pairs(WeaponDefs) do
+		local name = wd.name
+		if type(name) == "string" then
+			local pos = 0
+			while true do
+				pos = string.find(name, "_", pos + 1, true)
+				if not pos then
+					break
+				end
+				local prefix = string.sub(name, 1, pos - 1)
+				if UnitDefNames[prefix] then
+					local list = weaponsByUnitName[prefix] or {}
+					list[#list + 1] = weaponDefID
+					weaponsByUnitName[prefix] = list
+				end
 			end
 		end
-		unitWeaponsCache[unitDefID] = list
 	end
-	return list
+end
+
+-- Every weapon def whose damage this unit can cause: mounted weapons (fired from the unit, so
+-- they must reach the target), its other weapon defs (submunitions, split rockets, alternates)
+-- and its death and self-destruct explosions (only while it is dying).
+local function getUnitWeapons(unitDefID)
+	local weapons = unitWeaponsCache[unitDefID]
+	if not weapons then
+		weapons = { ids = {}, mounted = {}, explosion = {} }
+		local ud = UnitDefs[unitDefID]
+		local seen = {}
+		local function add(weaponDefID)
+			if weaponDefID and not seen[weaponDefID] then
+				seen[weaponDefID] = true
+				weapons.ids[#weapons.ids + 1] = weaponDefID
+				return true
+			end
+		end
+		for _, weapon in ipairs((ud and ud.weapons) or {}) do
+			if add(weapon.weaponDef) then
+				weapons.mounted[weapon.weaponDef] = true
+			end
+		end
+		if ud then
+			if not weaponsByUnitName then
+				buildWeaponsByUnitName()
+			end
+			for _, weaponDefID in ipairs(weaponsByUnitName[ud.name] or {}) do
+				add(weaponDefID)
+			end
+			for _, key in ipairs({ "deathExplosion", "selfDExplosion" }) do
+				local name = ud[key]
+				local wd = type(name) == "string" and WeaponDefNames[string.lower(name)]
+				if wd and add(wd.id) then
+					weapons.explosion[wd.id] = true
+				end
+			end
+		end
+		unitWeaponsCache[unitDefID] = weapons
+	end
+	return weapons
 end
 
 -- How much of its listed damage a weapon deals at this distance (1 when the distance is unknown).
@@ -525,24 +595,49 @@ end
 -- Of the attacker's weapons, the one whose damage best explains this hit: the blast
 -- falloff left over should be at most 1 (a bit more when flanking had to be guessed),
 -- and closest to 1 wins.
-local function pickWeapon(attackerDefID, info, damage, knownMult, maxResidual, dist3D, dist2D)
-	local bestID, bestScore
-	for _, weaponDefID in ipairs(getUnitWeapons(attackerDefID)) do
-		local damages = getWeaponDamages(weaponDefID)
-		if damages and not damages.paralyzer then
-			local expected = expectedDamage(damages, info.armorType, dist3D, dist2D)
-			if expected then
-				local residual = damage / (expected * knownMult)
-				if residual >= 0.02 and residual <= maxResidual then
-					local score = mathAbs(mathLog(residual))
-					if not bestScore or score < bestScore then
-						bestID, bestScore = weaponDefID, score
-					end
+-- Each weapon can explain a hit in a few ways ("kinds"): a normal hit, a chain lightning fork,
+-- a burning-ground tick, or a hit on a land target by a weapon that does less there.
+local function pickWeapon(attackerDefID, info, damage, knownMult, maxResidual, dist3D, dist2D, onLand, attackerDying)
+	local bestID, bestKind, bestExpected, bestScore
+	local function consider(weaponDefID, kind, expected)
+		if expected and expected > 0 then
+			local residual = damage / (expected * knownMult)
+			if residual >= 0.02 and residual <= maxResidual then
+				local score = mathAbs(mathLog(residual))
+				if not bestScore or score < bestScore then
+					bestID, bestKind, bestExpected, bestScore = weaponDefID, kind, expected, score
 				end
 			end
 		end
 	end
-	return bestID
+	local weapons = getUnitWeapons(attackerDefID)
+	for _, weaponDefID in ipairs(weapons.ids) do
+		local damages = getWeaponDamages(weaponDefID)
+		local usable = damages and not damages.paralyzer
+		if usable and weapons.explosion[weaponDefID] then
+			usable = attackerDying -- death explosions only come from a dying unit
+		elseif usable and attackerDying and not weapons.explosion[weaponDefID] then
+			usable = damages.burnDamage ~= nil -- a dying unit's earlier shots can still be burning
+		end
+		if usable and weapons.mounted[weaponDefID] and dist2D and damages.range > 0 then
+			-- fired from the attacker: the target must be within reach (with some slack for blast and movement)
+			usable = dist2D <= damages.range * 1.15 + damages.blastRadius + 50
+		end
+		if usable then
+			local expected = expectedDamage(damages, info.armorType, dist3D, dist2D)
+			consider(weaponDefID, "hit", expected)
+			if expected and damages.landMult and onLand then
+				consider(weaponDefID, "land", expected * damages.landMult)
+			end
+			if damages.sparkFork then
+				consider(weaponDefID, "fork", damages.base * damages.sparkFork)
+			end
+			if damages.burnDamage then
+				consider(weaponDefID, "burn", damages.burnDamage)
+			end
+		end
+	end
+	return bestID, bestKind, bestExpected
 end
 
 local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
@@ -581,17 +676,35 @@ local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
 		tags.reduced = true
 	end
 
+	local kind, expected = "hit", nil
 	if not weaponDefID and attackerDefID then
-		weaponDefID = pickWeapon(attackerDefID, info, damage, knownMult, maxResidual, dist3D, dist2D)
+		local _, ty = spGetUnitPosition(unitID)
+		local dying = spGetUnitIsDead and spGetUnitIsDead(attackerID) and true or false
+		weaponDefID, kind, expected =
+			pickWeapon(attackerDefID, info, damage, knownMult, maxResidual, dist3D, dist2D, (ty or 0) > 0, dying)
 	end
 	local damages = weaponDefID and getWeaponDamages(weaponDefID)
-	local expected = damages and expectedDamage(damages, info.armorType, dist3D, dist2D)
-	if expected then
+	if damages and not expected then
+		expected = expectedDamage(damages, info.armorType, dist3D, dist2D)
+	end
+
+	if damages and damages.isDGun and info.isCommander and attackerDefID and getUnitInfo(attackerDefID).isCommander then
+		-- commander D-Gun on a commander: the gadget sets the listed damage, no flanking or armor
+		knownMult = 1
+		tags.flank, tags.reduced, flankMult = nil, nil, 1
+	end
+
+	if expected and (kind == "fork" or kind == "burn") then
+		-- raw damage added by a gadget: no armor class, no blast falloff
+		if kind == "burn" then
+			tags.flank, flankMult = nil, 1
+		end
+	elseif expected then
 		local listed = damages[info.armorType] or damages.base
 		local ratio = (damages.base > 0) and (listed / damages.base) or math.huge
 		if ratio >= STRONG_RATIO then
 			tags.strong = true
-		elseif ratio <= WEAK_RATIO then
+		elseif ratio <= WEAK_RATIO or kind == "land" then
 			tags.weak = true
 		end
 
