@@ -3,9 +3,9 @@ local widget = widget ---@type Widget
 function widget:GetInfo()
 	return {
 		name = "Hit Indicators",
-		desc = "Floating damage numbers when units are hit, colored by hit type: flanking bonus, weapon strong or weak against the target's armor class, splash, reduced hits and EMP. Shows hits on your allyteam's units (everyone's when spectating with full view). Options in Settings > Plugin.",
+		desc = "Floating damage and healing numbers, colored by hit type: flanking bonus, weapon strong or weak against the target's armor class, splash, reduced hits, EMP and healing. Shows your allyteam's units (everyone's when spectating with full view). Options in Settings > Plugin.",
 		author = "Omar",
-		date = "2026-12-01",
+		date = "2026-12-02",
 		license = "GNU GPL, v2 or later",
 		layer = 0,
 		enabled = true,
@@ -15,44 +15,48 @@ end
 --------------------------------------------------------------------------------
 -- How hits are classified
 --
--- The engine hands widgets the final damage of each hit, after the flanking
--- multiplier and closed-armor reduction (XP does not scale damage in BAR:
--- powerScale = 0). Compared with the weapon's damage value for the target's
--- armor class, the ratio tells what happened:
---   * ratio above the flank threshold on a unit with a flanking bonus -> FLANK
---   * below 1 from a weapon with a real blast radius -> SPLASH. Every hit is an
---     explosion: the unit hit directly is at distance 0 and takes full damage,
---     others in the radius take (R - d) / (R - d * edgeEffectiveness) of it.
---     Weapons with edgeEffectiveness 1 splash at full damage, so can't be told apart.
---   * well below 1 otherwise -> REDUCED (mostly buildings with closed armor)
--- Separately, the weapon's damage table says whether it is strong or weak
--- against that armor class compared with its default damage (e.g. anti-air
--- against aircraft, a ground gun against aircraft).
---
--- Widgets only receive UnitDamaged for units of the allyteam they can read:
--- your own team and allies as a player, everyone as a full-view spectator.
---
 -- BAR's widget handler passes widgets only (unit, unitDef, team, damage,
--- paralyzer): the weapon is dropped. So the weapon is worked out from the
--- attacker (Spring.GetUnitLastAttacker, set by the engine just before the
--- event): of its weapons, the one whose damage best explains the hit. Hits
--- with no visible attacker or no fitting weapon show as plain numbers.
+-- paralyzer) for each hit: the weapon and attacker are dropped. The attacker
+-- comes from Spring.GetUnitLastAttacker (set by the engine just before the
+-- event), and of its weapons the one whose damage best explains the hit is used.
 --
--- Expected damage also follows the engine's per-weapon rules, so these don't
--- read as reduced or splash: a BeamLaser (without beamburst) splits its damage over
--- every frame of its beamtime and loses up to half of it toward max range,
--- and weapons with dynDamageExp lose damage over distance.
+-- The engine computes a hit as
+--   listed damage for the armor class
+--     x tick share and range falloff (beam lasers, dynDamage weapons)
+--     x blast falloff  (R - d) / (R - d * edgeEffectiveness), 1 for a direct hit
+--     x flanking bonus (from the unit's flanking direction and min/max)
+--     x closed-armor multiple
+-- The flanking bonus and armor multiple are read from the unit and divided
+-- out exactly, so what is left is the blast falloff:
+--   * flanking bonus at or above the threshold -> FLANK
+--   * weapon damage for this armor class vs its default -> STRONG / RESISTED
+--   * blast falloff below 1 from a weapon with a real blast radius -> SPLASH
+--   * closed armor, or an unexplained drop to 75% or less -> REDUCED
+--
+-- Healing has no engine event for widgets: health of units on screen is
+-- sampled, damage taken in between is added back, and the rise is shown.
+--
+-- Widgets only receive hits on units of the allyteam they can read: your own
+-- team and allies as a player, everyone as a full-view spectator.
 --------------------------------------------------------------------------------
 
 local STRONG_RATIO = 1.5 -- armor-class damage / default damage at or above this: strong
 local WEAK_RATIO = 0.67 -- at or below this: weak
-local REDUCED_MULT = 0.75 -- actual / expected damage at or below this: reduced
-local SPLASH_MULT = 0.95 -- from a weapon with a blast radius, at or below this: splash
+local SPLASH_MULT = 0.95 -- blast falloff at or below this, from a weapon with a blast radius: splash
+local REDUCED_MULT = 0.75 -- unexplained damage at or below this share: reduced
 local MIN_SPLASH_RADIUS = 16 -- elmos; smaller blasts (e.g. LLT, 6) rarely reach a second unit
 local MERGE_WINDOW = 0.35 -- seconds: hits of the same type on the same unit add up
 local MAX_ENTRIES = 250
 local RISE_PIXELS = 45
 local BASE_FONT_SIZE = 15
+
+local HEAL_SAMPLE_INTERVAL = 0.25 -- seconds between health samples of units on screen
+local HEAL_EMIT_INTERVAL = 1.0 -- healing adds up for this long before it is shown
+local HEAL_MIN_FRACTION = 0.02 -- shown only if at least this share of max health (skips idle regen)
+local BASELINE_STALE = 0.75 -- a unit not sampled for this long starts a fresh baseline
+
+local ZOOM_NEAR = 1500 -- camera distance (elmos) where the zoomed-out minimum starts to apply
+local ZOOM_FAR = 4500 -- camera distance where it applies fully
 
 --------------------------------------------------------------------------------
 -- Options
@@ -110,7 +114,7 @@ local HIT_TYPES = {
 		name = "Reduced hits",
 		tag = "REDUCED",
 		color = "Grey",
-		description = "Less than full damage without a blast to explain it, mostly buildings with closed armor.",
+		description = "Less damage because the building has its armor closed, or for a reason the widget can't see.",
 	},
 	{
 		key = "emp",
@@ -126,20 +130,48 @@ local HIT_TYPES = {
 		color = "White",
 		description = "Full damage with no modifiers. Can be busy in large fights.",
 	},
+	{
+		key = "heal",
+		name = "Healing",
+		tag = nil,
+		color = "Green",
+		description = "Health regained from repair, regeneration or healing, shown as +number. Idle regeneration under 2% of max health per second is left out.",
+	},
 }
+local HEAL_TYPE_INDEX = #HIT_TYPES
 
 local config = {
 	includeAllies = true,
 	showLabels = true,
+	zoomFilter = true,
 	textSize = 1.0,
 	duration = 1.2,
 	minDamage = 0,
+	zoomMinDamage = 500,
 	flankThreshold = 1.2,
 }
 for _, hitType in ipairs(HIT_TYPES) do
 	config["show_" .. hitType.key] = true
 	config["color_" .. hitType.key] = hitType.color
 end
+
+local BOOLS = {
+	{
+		key = "includeAllies",
+		name = "Allied players' units",
+		description = "Also show hits and healing on units of allied players, not only your own.",
+	},
+	{
+		key = "showLabels",
+		name = "Hit type labels",
+		description = "Add FLANK / STRONG / RESISTED / SPLASH / REDUCED / EMP after the number.",
+	},
+	{
+		key = "zoomFilter",
+		name = "Fewer numbers when zoomed out",
+		description = "The further the camera is from a hit, the bigger it must be to show (see Zoomed-out minimum).",
+	},
+}
 
 local SLIDERS = {
 	{
@@ -148,7 +180,7 @@ local SLIDERS = {
 		min = 0.5,
 		max = 2.5,
 		step = 0.1,
-		description = "Size of the damage numbers.",
+		description = "Size of the numbers.",
 	},
 	{
 		key = "duration",
@@ -160,11 +192,19 @@ local SLIDERS = {
 	},
 	{
 		key = "minDamage",
-		name = "Minimum damage shown",
+		name = "Minimum shown",
 		min = 0,
 		max = 500,
 		step = 5,
 		description = "Hide numbers below this. Rapid hits on one unit add up first, so flamethrowers still show.",
+	},
+	{
+		key = "zoomMinDamage",
+		name = "Zoomed-out minimum",
+		min = 50,
+		max = 5000,
+		step = 50,
+		description = "Smallest number still shown when zoomed far out. In between, the minimum rises gradually with camera distance.",
 	},
 	{
 		key = "flankThreshold",
@@ -172,42 +212,59 @@ local SLIDERS = {
 		min = 1.05,
 		max = 1.95,
 		step = 0.05,
-		description = "Damage multiplier from flanking needed to count as a flank hit (max 2x).",
+		description = "Flanking bonus needed to count as a flank hit (max 2x).",
 	},
 }
 
-local optionsRegistered = false
+local registeredOptionIDs = nil
 
 --------------------------------------------------------------------------------
 -- Locals
 --------------------------------------------------------------------------------
 
 local spGetUnitPosition = Spring.GetUnitPosition
+local spGetUnitDefID = Spring.GetUnitDefID
+local spGetUnitTeam = Spring.GetUnitTeam
+local spGetUnitAllyTeam = Spring.GetUnitAllyTeam
+local spGetUnitHealth = Spring.GetUnitHealth
+local spGetUnitLastAttacker = Spring.GetUnitLastAttacker
+local spGetUnitFlanking = Spring.GetUnitFlanking
+local spGetUnitArmored = Spring.GetUnitArmored
+local spGetUnitVectors = Spring.GetUnitVectors
+local spGetVisibleUnits = Spring.GetVisibleUnits
+local spGetCameraPosition = Spring.GetCameraPosition
 local spWorldToScreenCoords = Spring.WorldToScreenCoords
 local spIsSphereInView = Spring.IsSphereInView
 local spIsGUIHidden = Spring.IsGUIHidden
 local spGetSpectatingState = Spring.GetSpectatingState
 local spGetMyTeamID = Spring.GetMyTeamID
-local spGetUnitLastAttacker = Spring.GetUnitLastAttacker
-local spGetUnitDefID = Spring.GetUnitDefID
+local spGetMyAllyTeamID = Spring.GetMyAllyTeamID
 
-local mathFloor, mathMax, mathMin, mathAbs, mathLog, mathSqrt = math.floor, math.max, math.min, math.abs, math.log, math.sqrt
-local GAME_SPEED = (Game and Game.gameSpeed) or 30
+local mathFloor, mathMax, mathMin, mathAbs, mathLog, mathSqrt =
+	math.floor, math.max, math.min, math.abs, math.log, math.sqrt
 local strFormat = string.format
+local GAME_SPEED = (Game and Game.gameSpeed) or 30
+local ALL_UNITS = Spring.ALL_UNITS or -1
 
 local vsx, vsy = Spring.GetViewGeometry()
 local myTeamID = spGetMyTeamID()
+local myAllyTeamID = spGetMyAllyTeamID()
 local fullView = false
 
 local entries = {} -- active numbers
 local entryByKey = {} -- unitID .. ":" .. type index -> entry, for merging
 
 local unitInfoCache = {} -- unitDefID -> { armorType, canFlank, flankMax, height }
-local damageCache = {} -- weaponDefID -> { base = default damage, paralyzer, [armorType] = damage } or false
+local damageCache = {} -- weaponDefID -> damage info or false
 local unitWeaponsCache = {} -- unitDefID -> { weaponDefID, ... }
 
+local clock = 0
+local healSampleTimer = 0
+local healTrack = {} -- unitID -> { health, maxHealth, time, pending, pendingSince }
+local damageSince = {} -- unitID -> damage taken since the last health sample
+
 --------------------------------------------------------------------------------
--- Lookups
+-- Definitions
 --------------------------------------------------------------------------------
 
 local function getUnitInfo(unitDefID)
@@ -263,6 +320,24 @@ local function getWeaponDamages(weaponDefID)
 	return cached
 end
 
+local function getUnitWeapons(unitDefID)
+	local list = unitWeaponsCache[unitDefID]
+	if not list then
+		list = {}
+		local ud = UnitDefs[unitDefID]
+		local seen = {}
+		for _, weapon in ipairs((ud and ud.weapons) or {}) do
+			local weaponDefID = weapon.weaponDef
+			if weaponDefID and not seen[weaponDefID] then
+				seen[weaponDefID] = true
+				list[#list + 1] = weaponDefID
+			end
+		end
+		unitWeaponsCache[unitDefID] = list
+	end
+	return list
+end
+
 -- How much of its listed damage a weapon deals at this distance (1 when the distance is unknown).
 local function distanceFactor(damages, dist3D, dist2D)
 	local factor = 1
@@ -282,7 +357,8 @@ local function distanceFactor(damages, dist3D, dist2D)
 	return factor
 end
 
--- Damage one hit of this weapon should deal to this armor class, before flanking.
+-- Damage one hit of this weapon deals to this armor class at this distance, before
+-- blast falloff, flanking and armor.
 local function expectedDamage(damages, armorType, dist3D, dist2D)
 	local value = damages[armorType] or damages.base
 	if not value or value <= 0 then
@@ -291,50 +367,79 @@ local function expectedDamage(damages, armorType, dist3D, dist2D)
 	return value * damages.tickMult * distanceFactor(damages, dist3D, dist2D)
 end
 
-local function getUnitWeapons(unitDefID)
-	local list = unitWeaponsCache[unitDefID]
-	if not list then
-		list = {}
-		local ud = UnitDefs[unitDefID]
-		local seen = {}
-		for _, weapon in ipairs((ud and ud.weapons) or {}) do
-			local weaponDefID = weapon.weaponDef
-			if weaponDefID and not seen[weaponDefID] then
-				seen[weaponDefID] = true
-				list[#list + 1] = weaponDefID
-			end
-		end
-		unitWeaponsCache[unitDefID] = list
-	end
-	return list
-end
+--------------------------------------------------------------------------------
+-- Per-hit engine state
+--------------------------------------------------------------------------------
 
--- Of the attacker's weapons, the one whose damage best explains this hit (closest to 1x).
--- A multiplier the hit can't reach (beyond the flank maximum) rules a weapon out.
-local function findWeapon(unitID, info, damage, paralyzer)
-	local attackerID = spGetUnitLastAttacker and spGetUnitLastAttacker(unitID)
-	local attackerDefID = attackerID and spGetUnitDefID(attackerID)
-	if not attackerDefID then
+-- The flanking bonus this hit got, recomputed from the unit's flanking state. The engine
+-- moves the flanking direction toward the attack before computing the bonus, and the
+-- event fires right after, so the direction read here is the one it used.
+-- nil when it can't be read (then it is inferred from the damage instead).
+local function flankingBonus(unitID, attackerID)
+	if not (spGetUnitFlanking and attackerID) then
 		return nil
 	end
-	local dist3D, dist2D
-	local ax, ay, az = spGetUnitPosition(attackerID)
-	local tx, ty, tz = spGetUnitPosition(unitID)
-	if ax and tx then
-		local dx, dy, dz = tx - ax, ty - ay, tz - az
-		dist2D = mathSqrt(dx * dx + dz * dz)
-		dist3D = mathSqrt(dx * dx + dy * dy + dz * dz)
+	local mode, _, minDamage, maxDamage, dirX, dirY, dirZ = spGetUnitFlanking(unitID)
+	if not (mode and minDamage and dirX) then
+		return nil
 	end
-	local maxMult = (info.canFlank and info.flankMax or 1) + 0.05
+	if mode <= 0 then
+		return 1
+	end
+	local ax, ay, az = spGetUnitPosition(attackerID)
+	local ux, uy, uz = spGetUnitPosition(unitID)
+	if not (ax and ux) then
+		return nil
+	end
+	local vx, vy, vz = ax - ux, ay - uy, az - uz
+	local length = mathSqrt(vx * vx + vy * vy + vz * vz)
+	local dot = 0
+	if length > 0.0001 then
+		vx, vy, vz = vx / length, vy / length, vz / length
+		if mode ~= 1 then
+			-- modes 2 and 3 work in the unit's own coordinates
+			local front, up, right = nil, nil, nil
+			if spGetUnitVectors then
+				front, up, right = spGetUnitVectors(unitID)
+			end
+			if not (front and up and right) then
+				return nil
+			end
+			vx, vy, vz = vx * right[1] + vy * right[2] + vz * right[3],
+				vx * up[1] + vy * up[2] + vz * up[3],
+				vx * front[1] + vy * front[2] + vz * front[3]
+		end
+		dot = vx * dirX + vy * dirY + vz * dirZ
+	end
+	local avg = (minDamage + maxDamage) * 0.5
+	local dif = (maxDamage - minDamage) * 0.5
+	return avg - dot * dif
+end
+
+local function armorMultiple(unitID)
+	if not spGetUnitArmored then
+		return 1
+	end
+	local armored, multiple = spGetUnitArmored(unitID)
+	if armored and multiple then
+		return multiple
+	end
+	return 1
+end
+
+-- Of the attacker's weapons, the one whose damage best explains this hit: the blast
+-- falloff left over should be at most 1 (a bit more when flanking had to be guessed),
+-- and closest to 1 wins.
+local function pickWeapon(attackerDefID, info, damage, knownMult, maxResidual, dist3D, dist2D)
 	local bestID, bestScore
 	for _, weaponDefID in ipairs(getUnitWeapons(attackerDefID)) do
 		local damages = getWeaponDamages(weaponDefID)
-		if damages and damages.paralyzer == paralyzer then
+		if damages and not damages.paralyzer then
 			local expected = expectedDamage(damages, info.armorType, dist3D, dist2D)
 			if expected then
-				local mult = damage / expected
-				if mult >= 0.02 and mult <= maxMult then
-					local score = mathAbs(mathLog(mult))
+				local residual = damage / (expected * knownMult)
+				if residual >= 0.02 and residual <= maxResidual then
+					local score = mathAbs(mathLog(residual))
 					if not bestScore or score < bestScore then
 						bestID, bestScore = weaponDefID, score
 					end
@@ -342,8 +447,83 @@ local function findWeapon(unitID, info, damage, paralyzer)
 			end
 		end
 	end
-	return bestID, dist3D, dist2D
+	return bestID
 end
+
+local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
+	local tags = {}
+	local flankMult, splashMult = 1, 1
+	if paralyzer then
+		tags.emp = true
+		return tags, flankMult, splashMult
+	end
+
+	local info = getUnitInfo(unitDefID)
+	local attackerID = spGetUnitLastAttacker and spGetUnitLastAttacker(unitID)
+	local attackerDefID = attackerID and spGetUnitDefID(attackerID)
+
+	local dist3D, dist2D
+	if attackerDefID then
+		local ax, ay, az = spGetUnitPosition(attackerID)
+		local tx, ty, tz = spGetUnitPosition(unitID)
+		if ax and tx then
+			local dx, dy, dz = tx - ax, ty - ay, tz - az
+			dist2D = mathSqrt(dx * dx + dz * dz)
+			dist3D = mathSqrt(dx * dx + dy * dy + dz * dz)
+		end
+	end
+
+	local flank = attackerDefID and flankingBonus(unitID, attackerID)
+	local armor = armorMultiple(unitID)
+	local knownMult = (flank or 1) * armor
+	local maxResidual = flank and 1.05 or ((info.canFlank and info.flankMax or 1) + 0.05)
+
+	if flank and flank >= config.flankThreshold then
+		tags.flank = true
+		flankMult = flank
+	end
+	if armor < 0.999 then
+		tags.reduced = true
+	end
+
+	if not weaponDefID and attackerDefID then
+		weaponDefID = pickWeapon(attackerDefID, info, damage, knownMult, maxResidual, dist3D, dist2D)
+	end
+	local damages = weaponDefID and getWeaponDamages(weaponDefID)
+	local expected = damages and expectedDamage(damages, info.armorType, dist3D, dist2D)
+	if expected then
+		local listed = damages[info.armorType] or damages.base
+		local ratio = (damages.base > 0) and (listed / damages.base) or math.huge
+		if ratio >= STRONG_RATIO then
+			tags.strong = true
+		elseif ratio <= WEAK_RATIO then
+			tags.weak = true
+		end
+
+		local residual = damage / (expected * knownMult)
+		if not flank and info.canFlank and residual >= config.flankThreshold then
+			-- flanking state unreadable: infer it from the damage instead
+			tags.flank = true
+			flankMult = mathMin(residual, 9.9)
+			residual = 1
+		end
+		if damages.splashes and residual <= SPLASH_MULT then
+			tags.splash = true
+			splashMult = residual
+		elseif residual <= REDUCED_MULT then
+			tags.reduced = true
+		end
+	end
+
+	if not next(tags) then
+		tags.normal = true
+	end
+	return tags, flankMult, splashMult
+end
+
+--------------------------------------------------------------------------------
+-- Entries
+--------------------------------------------------------------------------------
 
 local function colorOf(hitType)
 	return PALETTE[config["color_" .. hitType.key]] or PALETTE.White
@@ -358,30 +538,31 @@ local function paletteIndex(name)
 	return 1
 end
 
---------------------------------------------------------------------------------
--- Entries
---------------------------------------------------------------------------------
-
 local function removeEntry(i)
 	local entry = entries[i]
-	entryByKey[entry.key] = nil
+	if entryByKey[entry.key] == entry then
+		entryByKey[entry.key] = nil
+	end
 	entries[i] = entries[#entries]
 	entries[#entries] = nil
 end
 
-local function formatDamage(damage)
-	if damage >= 10000 then
-		return strFormat("%.0fk", damage / 1000)
-	elseif damage >= 1000 then
-		return strFormat("%.1fk", damage / 1000)
-	elseif damage >= 10 or damage == mathFloor(damage) then
-		return tostring(mathFloor(damage + 0.5))
+local function formatAmount(amount)
+	if amount >= 10000 then
+		return strFormat("%.0fk", amount / 1000)
+	elseif amount >= 1000 then
+		return strFormat("%.1fk", amount / 1000)
+	elseif amount >= 10 or amount == mathFloor(amount) then
+		return tostring(mathFloor(amount + 0.5))
 	end
-	return strFormat("%.1f", damage)
+	return strFormat("%.1f", amount)
 end
 
 local function buildText(entry)
-	local text = formatDamage(entry.damage)
+	if entry.typeIndex == HEAL_TYPE_INDEX then
+		return "+" .. formatAmount(entry.amount)
+	end
+	local text = formatAmount(entry.amount)
 	if not config.showLabels then
 		return text
 	end
@@ -399,48 +580,46 @@ local function buildText(entry)
 	return text
 end
 
-local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
-	local tags = {}
-	local flankMult, splashMult = 1, 1
-	if paralyzer then
-		tags.emp = true
-		return tags, flankMult, splashMult
-	end
-	local info = getUnitInfo(unitDefID)
-	local dist3D, dist2D
-	if not weaponDefID then
-		weaponDefID, dist3D, dist2D = findWeapon(unitID, info, damage, false)
-	end
-	local damages = weaponDefID and getWeaponDamages(weaponDefID)
-	local expected = damages and expectedDamage(damages, info.armorType, dist3D, dist2D)
-	if expected then
-		local listed = damages[info.armorType] or damages.base
-		local ratio = (damages.base > 0) and (listed / damages.base) or math.huge
-		if ratio >= STRONG_RATIO then
-			tags.strong = true
-		elseif ratio <= WEAK_RATIO then
-			tags.weak = true
+local function addEntry(unitID, unitDefID, typeIndex, amount, tags, flankMult, splashMult)
+	local key = unitID .. ":" .. typeIndex
+	local entry = entryByKey[key]
+	if entry and entry.age < MERGE_WINDOW then
+		entry.amount = entry.amount + amount
+		entry.flankMult = mathMax(entry.flankMult, flankMult)
+		entry.splashMult = mathMax(entry.splashMult, splashMult)
+		for tagKey in pairs(tags) do
+			entry.tags[tagKey] = true
 		end
-		local mult = damage / expected
-		if info.canFlank and mult >= config.flankThreshold then
-			tags.flank = true
-			flankMult = mathMin(mult, 9.9)
-		elseif damages.splashes and mult <= SPLASH_MULT then
-			tags.splash = true
-			splashMult = mult
-		elseif mult <= REDUCED_MULT then
-			tags.reduced = true
-		end
+		entry.text = nil
+		return
 	end
-	if not next(tags) then
-		tags.normal = true
+	if #entries >= MAX_ENTRIES then
+		return
 	end
-	return tags, flankMult, splashMult
+	local x, y, z = spGetUnitPosition(unitID)
+	if not x then
+		return
+	end
+	local height = getUnitInfo(unitDefID).height
+	entry = {
+		key = key,
+		unitID = unitID,
+		typeIndex = typeIndex,
+		amount = amount,
+		flankMult = flankMult,
+		splashMult = splashMult,
+		tags = tags,
+		age = 0,
+		height = height,
+		x = x,
+		y = y + height,
+		z = z,
+		xJitter = (math.random() - 0.5) * 24,
+	}
+	-- an older number for the same unit and type may still be fading out; it keeps going
+	entryByKey[key] = entry
+	entries[#entries + 1] = entry
 end
-
---------------------------------------------------------------------------------
--- Options registration
---------------------------------------------------------------------------------
 
 local function refreshTexts()
 	for i = 1, #entries do
@@ -448,17 +627,89 @@ local function refreshTexts()
 	end
 end
 
+--------------------------------------------------------------------------------
+-- Healing
+--------------------------------------------------------------------------------
+
+-- Same rule the engine applies to hit events: your allyteam as a player, everyone in full view.
+local function canShowUnit(unitID, unitTeam)
+	if fullView then
+		return true
+	end
+	if spGetUnitAllyTeam(unitID) ~= myAllyTeamID then
+		return false
+	end
+	return config.includeAllies or unitTeam == myTeamID
+end
+
+local function sampleHealing()
+	local units = spGetVisibleUnits(ALL_UNITS, 30, true) or {}
+	for i = 1, #units do
+		local unitID = units[i]
+		local unitTeam = spGetUnitTeam(unitID)
+		if unitTeam and canShowUnit(unitID, unitTeam) then
+			local health, maxHealth, _, _, buildProgress = spGetUnitHealth(unitID)
+			if health and maxHealth and maxHealth > 0 then
+				local track = healTrack[unitID]
+				local beingBuilt = (buildProgress or 1) < 1
+				if
+					not track
+					or beingBuilt
+					or (clock - track.time) > BASELINE_STALE
+					or track.maxHealth ~= maxHealth -- XP raised max health: rescaled, not healed
+				then
+					track = track or { pending = 0, pendingSince = clock }
+					healTrack[unitID] = track
+					track.health, track.maxHealth, track.time = health, maxHealth, clock
+					if beingBuilt then
+						track.pending = 0
+					end
+				else
+					local gained = health - track.health + (damageSince[unitID] or 0)
+					track.health, track.time = health, clock
+					if gained > 0.01 then
+						if track.pending <= 0 then
+							track.pendingSince = clock
+						end
+						track.pending = track.pending + gained
+					end
+				end
+				damageSince[unitID] = nil
+
+				if track.pending > 0 and (clock - track.pendingSince) >= HEAL_EMIT_INTERVAL then
+					if track.pending >= maxHealth * HEAL_MIN_FRACTION and config.show_heal then
+						addEntry(unitID, spGetUnitDefID(unitID), HEAL_TYPE_INDEX, track.pending, {}, 1, 1)
+					end
+					track.pending = 0
+				end
+			end
+		end
+	end
+	-- forget units that haven't been on screen for a while
+	for unitID, track in pairs(healTrack) do
+		if clock - track.time > 5 then
+			healTrack[unitID] = nil
+			damageSince[unitID] = nil
+		end
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Options registration
+--------------------------------------------------------------------------------
+
 local function registerOptions()
-	if optionsRegistered then
+	if registeredOptionIDs then
 		return
 	end
 	if not (WG["options"] and WG["options"].addOptions) then
 		return
 	end
-	local options = {}
+	local options, ids = {}, {}
 	local function add(option)
 		option.widgetname = WIDGET_NAME
 		options[#options + 1] = option
+		ids[#ids + 1] = option.id
 	end
 
 	for _, hitType in ipairs(HIT_TYPES) do
@@ -486,28 +737,20 @@ local function registerOptions()
 			end,
 		})
 	end
-
-	add({
-		id = OPTION_PREFIX .. "includeAllies",
-		name = "Allied players' units",
-		description = "Also show hits on units of allied players, not only your own.",
-		type = "bool",
-		value = config.includeAllies,
-		onchange = function(_, value)
-			config.includeAllies = value
-		end,
-	})
-	add({
-		id = OPTION_PREFIX .. "showLabels",
-		name = "Hit type labels",
-		description = "Add FLANK / STRONG / RESISTED / SPLASH / REDUCED / EMP after the number.",
-		type = "bool",
-		value = config.showLabels,
-		onchange = function(_, value)
-			config.showLabels = value
-			refreshTexts()
-		end,
-	})
+	for _, bool in ipairs(BOOLS) do
+		local key = bool.key
+		add({
+			id = OPTION_PREFIX .. key,
+			name = bool.name,
+			description = bool.description,
+			type = "bool",
+			value = config[key],
+			onchange = function(_, value)
+				config[key] = value
+				refreshTexts()
+			end,
+		})
+	end
 	for _, slider in ipairs(SLIDERS) do
 		local key = slider.key
 		add({
@@ -526,28 +769,14 @@ local function registerOptions()
 	end
 
 	WG["options"].addOptions(options)
-	optionsRegistered = true
-end
-
-local function optionIDs()
-	local ids = {}
-	for _, hitType in ipairs(HIT_TYPES) do
-		ids[#ids + 1] = OPTION_PREFIX .. "show_" .. hitType.key
-		ids[#ids + 1] = OPTION_PREFIX .. "color_" .. hitType.key
-	end
-	ids[#ids + 1] = OPTION_PREFIX .. "includeAllies"
-	ids[#ids + 1] = OPTION_PREFIX .. "showLabels"
-	for _, slider in ipairs(SLIDERS) do
-		ids[#ids + 1] = OPTION_PREFIX .. slider.key
-	end
-	return ids
+	registeredOptionIDs = ids
 end
 
 local function unregisterOptions()
-	if WG["options"] and WG["options"].removeOptions then
-		WG["options"].removeOptions(optionIDs())
+	if registeredOptionIDs and WG["options"] and WG["options"].removeOptions then
+		WG["options"].removeOptions(registeredOptionIDs)
 	end
-	optionsRegistered = false
+	registeredOptionIDs = nil
 end
 
 --------------------------------------------------------------------------------
@@ -558,6 +787,8 @@ local function updatePlayerState()
 	local spec, fv = spGetSpectatingState()
 	fullView = (spec and fv) or false
 	myTeamID = spGetMyTeamID()
+	myAllyTeamID = spGetMyAllyTeamID()
+	healTrack, damageSince = {}, {}
 end
 
 function widget:Initialize()
@@ -577,12 +808,20 @@ function widget:ViewResize(x, y)
 	vsx, vsy = x, y
 end
 
+function widget:UnitDestroyed(unitID)
+	healTrack[unitID] = nil
+	damageSince[unitID] = nil
+end
+
 function widget:UnitDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, weaponDefID)
 	if not damage or damage <= 0 then
 		return
 	end
 	if weaponDefID and weaponDefID < 0 then
 		return -- debris, crushing, collisions etc. (only if a future handler passes the weapon)
+	end
+	if not paralyzer and healTrack[unitID] then
+		damageSince[unitID] = (damageSince[unitID] or 0) + damage -- so healing isn't hidden by it
 	end
 	if not fullView and not config.includeAllies and unitTeam ~= myTeamID then
 		return
@@ -596,59 +835,26 @@ function widget:UnitDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, weap
 			break
 		end
 	end
-	if not typeIndex then
-		return
+	if typeIndex then
+		addEntry(unitID, unitDefID, typeIndex, damage, tags, flankMult, splashMult)
 	end
-
-	local key = unitID .. ":" .. typeIndex
-	local entry = entryByKey[key]
-	if entry and entry.age < MERGE_WINDOW then
-		entry.damage = entry.damage + damage
-		entry.flankMult = mathMax(entry.flankMult, flankMult)
-		entry.splashMult = mathMax(entry.splashMult, splashMult)
-		for tagKey in pairs(tags) do
-			entry.tags[tagKey] = true
-		end
-		entry.text = nil
-		return
-	end
-	if #entries >= MAX_ENTRIES then
-		return
-	end
-
-	local x, y, z = spGetUnitPosition(unitID)
-	if not x then
-		return
-	end
-	local height = getUnitInfo(unitDefID).height
-	entry = {
-		key = key,
-		unitID = unitID,
-		typeIndex = typeIndex,
-		damage = damage,
-		flankMult = flankMult,
-		splashMult = splashMult,
-		tags = tags,
-		age = 0,
-		height = height,
-		x = x,
-		y = y + height,
-		z = z,
-		xJitter = (math.random() - 0.5) * 24,
-	}
-	if entryByKey[key] then
-		-- an older number for the same unit and type is still fading out: start a new one
-		entryByKey[key].key = key .. ":old"
-	end
-	entryByKey[key] = entry
-	entries[#entries + 1] = entry
 end
 
 function widget:Update(dt)
 	-- Settings may load after this widget; keep trying until the options are listed
-	if not optionsRegistered then
+	if not registeredOptionIDs then
 		registerOptions()
 	end
+	clock = clock + dt
+
+	if config.show_heal then
+		healSampleTimer = healSampleTimer + dt
+		if healSampleTimer >= HEAL_SAMPLE_INTERVAL then
+			healSampleTimer = 0
+			sampleHealing()
+		end
+	end
+
 	local life = config.duration
 	local i = 1
 	while i <= #entries do
@@ -666,6 +872,16 @@ local function getFont()
 	return WG.fonts and WG.fonts.getFont and WG.fonts.getFont(2)
 end
 
+-- The smallest number shown at this camera distance.
+local function minimumAt(distance)
+	local minimum = config.minDamage
+	if config.zoomFilter and config.zoomMinDamage > minimum and distance > ZOOM_NEAR then
+		local t = mathMin(1, (distance - ZOOM_NEAR) / (ZOOM_FAR - ZOOM_NEAR))
+		minimum = minimum + t * (config.zoomMinDamage - minimum)
+	end
+	return minimum
+end
+
 function widget:DrawScreen()
 	if #entries == 0 or spIsGUIHidden() then
 		return
@@ -674,39 +890,40 @@ function widget:DrawScreen()
 	local scale = vsy / 1080
 	local life = config.duration
 	local baseSize = BASE_FONT_SIZE * config.textSize * scale
+	local camX, camY, camZ = spGetCameraPosition()
 
 	if font then
 		font:Begin()
 	end
 	for i = 1, #entries do
 		local entry = entries[i]
-		if entry.damage >= config.minDamage then
-			local x, y, z = spGetUnitPosition(entry.unitID)
-			if x then
-				entry.x, entry.y, entry.z = x, y + entry.height, z
+		local x, y, z = spGetUnitPosition(entry.unitID)
+		if x then
+			entry.x, entry.y, entry.z = x, y + entry.height, z
+		end
+		local dx, dy, dz = entry.x - camX, entry.y - camY, entry.z - camZ
+		local distance = mathSqrt(dx * dx + dy * dy + dz * dz)
+		if entry.amount >= minimumAt(distance) and spIsSphereInView(entry.x, entry.y, entry.z, 40) then
+			local sx, sy = spWorldToScreenCoords(entry.x, entry.y, entry.z)
+			local t = entry.age / life
+			local alpha = (t < 0.6) and 1 or mathMax(0, 1 - (t - 0.6) / 0.4)
+			-- pop in slightly larger, bigger amounts get bigger numbers
+			local pop = 1 + mathMax(0, 0.25 - t) * 1.2
+			local weight = 1 + mathMin(0.5, entry.amount / 3000)
+			local size = baseSize * pop * weight
+			local px = sx + entry.xJitter * scale
+			local py = sy + RISE_PIXELS * scale * t
+			local c = colorOf(HIT_TYPES[entry.typeIndex])
+			if not entry.text then
+				entry.text = buildText(entry)
 			end
-			if spIsSphereInView(entry.x, entry.y, entry.z, 40) then
-				local sx, sy = spWorldToScreenCoords(entry.x, entry.y, entry.z)
-				local t = entry.age / life
-				local alpha = (t < 0.6) and 1 or mathMax(0, 1 - (t - 0.6) / 0.4)
-				-- pop in slightly larger, bigger hits get bigger numbers
-				local pop = 1 + mathMax(0, 0.25 - t) * 1.2
-				local weight = 1 + mathMin(0.5, entry.damage / 3000)
-				local size = baseSize * pop * weight
-				local px = sx + entry.xJitter * scale
-				local py = sy + RISE_PIXELS * scale * t
-				local c = colorOf(HIT_TYPES[entry.typeIndex])
-				if not entry.text then
-					entry.text = buildText(entry)
-				end
-				if font then
-					font:SetTextColor(c[1], c[2], c[3], alpha)
-					font:SetOutlineColor(0, 0, 0, alpha * 0.9)
-					font:Print(entry.text, px, py, size, "co")
-				else
-					gl.Color(c[1], c[2], c[3], alpha)
-					gl.Text(entry.text, px, py, size, "co")
-				end
+			if font then
+				font:SetTextColor(c[1], c[2], c[3], alpha)
+				font:SetOutlineColor(0, 0, 0, alpha * 0.9)
+				font:Print(entry.text, px, py, size, "co")
+			else
+				gl.Color(c[1], c[2], c[3], alpha)
+				gl.Text(entry.text, px, py, size, "co")
 			end
 		end
 	end
