@@ -61,6 +61,8 @@ end
 --------------------------------------------------------------------------------
 
 local STRONG_RATIO = 1.5 -- armor-class damage / default damage at or above this: strong
+-- aircraft are what anti-air is for: hits on them are never tagged strong
+local VTOL_ARMOR = Game and Game.armorTypes and Game.armorTypes.vtol
 local WEAK_RATIO = 0.67 -- at or below this: weak
 local SPLASH_MULT = 0.95 -- blast falloff at or below this, from a weapon with a blast radius: splash
 local REDUCED_MULT = 0.75 -- unexplained damage at or below this share: reduced
@@ -707,7 +709,7 @@ local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
 	elseif expected then
 		local listed = damages[info.armorType] or damages.base
 		local ratio = (damages.base > 0) and (listed / damages.base) or math.huge
-		if ratio >= STRONG_RATIO then
+		if ratio >= STRONG_RATIO and info.armorType ~= VTOL_ARMOR then
 			tags.strong = true
 			strongMult = ratio
 		elseif ratio <= WEAK_RATIO or kind == "land" then

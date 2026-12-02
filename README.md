@@ -5,7 +5,7 @@ A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows float
 | Type | Default color | Meaning |
 |---|---|---|
 | Flank | Gold | Hit from a side the unit wasn't guarding. BAR's flanking bonus gives up to 2x damage. Labeled `FLANK x1.8`. |
-| Strong vs armor | Gold | The weapon does at least 1.5x its default damage to this unit's armor class, e.g. anti-air against aircraft. Labeled with that multiplier, e.g. `x1.5` (`x100+` when the weapon does next to nothing by default). |
+| Strong vs armor | Gold | The weapon does at least 1.5x its default damage to this unit's armor class, e.g. an LLT against a commander. Labeled with that multiplier, e.g. `x1.5` (`x100+` when the weapon does next to nothing by default). Never shown for hits on aircraft, since that's what anti-air is for. |
 | Weak vs armor | Grey | The weapon does about 2/3 or less of its default damage to this armor class, e.g. a ground gun against aircraft. |
 | Splash | Yellow | Caught in a blast aimed elsewhere. `SPLASH (40%)` means 40% of a direct hit. |
 | Reduced | Grey | A building with its armor closed, or less than 75% of expected damage for a reason the widget can't see. |
