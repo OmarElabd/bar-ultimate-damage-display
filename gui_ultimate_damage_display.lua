@@ -394,11 +394,14 @@ local function getWeaponDamages(weaponDefID)
 					cached[k] = v
 				end
 			end
-			if wd.type == "BeamLaser" and not wd.beamburst then
-				-- engine: salvoSize = int(beamtime * GAME_SPEED), each frame deals 1 / salvoSize
-				cached.tickMult = 1 / mathMax(1, mathFloor((wd.beamtime or 0) * GAME_SPEED))
+			if wd.type == "BeamLaser" then
+				-- every beam laser loses damage toward max range (CBeamLaser: hitIntensity), beamburst or not
 				cached.beamRange = wd.range or 0
 				cached.minIntensity = wd.minIntensity or 0
+				if not wd.beamburst then
+					-- engine: salvoSize = int(beamtime * GAME_SPEED), each frame deals 1 / salvoSize
+					cached.tickMult = 1 / mathMax(1, mathFloor((wd.beamtime or 0) * GAME_SPEED))
+				end
 			end
 			if (wd.dynDamageExp or 0) > 0 then
 				cached.dynExp = wd.dynDamageExp
