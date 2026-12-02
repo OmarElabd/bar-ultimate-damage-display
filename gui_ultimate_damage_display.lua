@@ -52,8 +52,7 @@ end
 -- Widgets only receive hits on units of the allyteam they can read: your own
 -- team and allies as a player, everyone as a full-view spectator.
 --
--- HP numbers sit to the right of BAR's health bar (its % sits to the left), at a
--- fixed size on screen, like the damage numbers. The
+-- HP numbers sit to the right of BAR's health bar (its % sits to the left). The
 -- bar's place and size follow Health Bars GL4: a camera-facing bar at unit height
 -- + 3 + 24 * scale, 2 * 2.56 * 4 * scale wide and thickness * 4 * scale tall, with
 -- scale = barScale (* a per-unit size when "variable sizes" is on), fading out
@@ -80,6 +79,8 @@ local COLORS_VERSION = 3 -- 2: "Strong vs armor" Orange -> Gold; 3: "Weak vs arm
 
 local ZOOM_NEAR = 1500 -- camera distance (elmos) where the zoomed-out minimum starts to apply
 local ZOOM_FAR = 4500 -- camera distance where it applies fully
+local TEXT_FULL_SIZE_DIST = 1200 -- damage numbers are full size up to this camera distance, then shrink with it
+local TEXT_MIN_SCALE = 0.4 -- but never below this share of full size
 
 -- Health Bars GL4 geometry (luaui/Widgets/gui_healthbars_gl4.lua and its shaders)
 local BAR_WIDTH = 2.56 -- half width, in bar units
@@ -89,8 +90,7 @@ local BAR_HEIGHT_OFFSET = 3
 local BAR_FADE_START, BAR_FADE_END, BAR_MIN_ALPHA = 3200, 3800, 0.2
 local BAR_FULL = 0.999 -- the bar (and the HP number) hides above this share of max health
 local HP_REFRESH_INTERVAL = 0.1 -- seconds between refreshes of the on-screen unit list
-local HP_FONT_SIZE = 13 -- pixels at 1080p, times "HP number size"; the same at any zoom
-local HP_MIN_BAR_PIXELS = 2.5 -- no HP number once the bar is thinner than this (far zoomed out)
+local HP_MIN_FONT, HP_MAX_FONT = 7, 26 -- pixels; smaller than the minimum is not drawn
 
 --------------------------------------------------------------------------------
 -- Options
@@ -229,7 +229,7 @@ local SLIDERS = {
 		min = 0.5,
 		max = 2.5,
 		step = 0.1,
-		description = "Size of the numbers.",
+		description = "Size of the damage and healing numbers up close. They shrink as you zoom out (to 40% at most).",
 	},
 	{
 		key = "hpTextSize",
@@ -237,7 +237,7 @@ local SLIDERS = {
 		min = 0.5,
 		max = 3,
 		step = 0.1,
-		description = "Size of the HP numbers. They stay the same size at any zoom.",
+		description = "Size of the HP numbers relative to the health bar. Bigger numbers also stay readable further out (numbers under 7 pixels are hidden).",
 	},
 	{
 		key = "duration",
@@ -1203,8 +1203,8 @@ local function drawHPNumbers(font, camX, camY, camZ)
 					local sx, sy = spWorldToScreenCoords(ax, ay, az)
 					local tx, ty = spWorldToScreenCoords(ax + up[1] * barHeight, ay + up[2] * barHeight, az + up[3] * barHeight)
 					local barPixels = mathSqrt((tx - sx) ^ 2 + (ty - sy) ^ 2)
-					local size = HP_FONT_SIZE * config.hpTextSize * (vsy / 1080)
-					if barPixels >= HP_MIN_BAR_PIXELS then
+					local size = mathMin(HP_MAX_FONT * config.hpTextSize, barPixels * 1.3 * config.hpTextSize)
+					if size >= HP_MIN_FONT then
 						local text = formatHP(health)
 						if config.hpShowMax then
 							text = text .. "/" .. formatHP(maxHealth)
@@ -1252,15 +1252,17 @@ function widget:DrawScreen()
 		local dx, dy, dz = entry.x - camX, entry.y - camY, entry.z - camZ
 		local distance = mathSqrt(dx * dx + dy * dy + dz * dz)
 		if entry.amount >= minimumAt(distance) and spIsSphereInView(entry.x, entry.y, entry.z, 40) then
+			-- smaller when zoomed out, like the world: full size up close, then in proportion to distance
+			local zoomScale = mathMax(TEXT_MIN_SCALE, mathMin(1, TEXT_FULL_SIZE_DIST / mathMax(distance, 1)))
 			local sx, sy = spWorldToScreenCoords(entry.x, entry.y, entry.z)
 			local t = entry.age / life
 			local alpha = (t < 0.6) and 1 or mathMax(0, 1 - (t - 0.6) / 0.4)
 			-- pop in slightly larger, bigger amounts get bigger numbers
 			local pop = 1 + mathMax(0, 0.25 - t) * 1.2
 			local weight = 1 + mathMin(0.5, entry.amount / 3000)
-			local size = baseSize * pop * weight
-			local px = sx + entry.xJitter * scale
-			local py = sy + RISE_PIXELS * scale * t
+			local size = baseSize * pop * weight * zoomScale
+			local px = sx + entry.xJitter * scale * zoomScale
+			local py = sy + RISE_PIXELS * scale * zoomScale * t
 			local c = colorOf(HIT_TYPES[entry.typeIndex])
 			if not entry.text then
 				entry.text = buildText(entry)

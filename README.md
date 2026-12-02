@@ -15,7 +15,7 @@ A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows float
 
 Labels combine, e.g. `240 FLANK x2.0 SPLASH (40%)`. Hits on walls (dragon's teeth, fortification walls) show no numbers. Hits of the same type on the same unit within about a third of a second add up into one number, so flamethrowers and beam lasers show a total instead of a wall of small numbers.
 
-Zoomed out, only big numbers show: the minimum rises with camera distance, up to the **Zoomed-out minimum** (500 by default).
+Damage numbers get smaller as you zoom out: full size up to a camera distance of about 1200, then in proportion to distance, down to 40%. Zoomed out, only big numbers show: the minimum rises with camera distance, up to the **Zoomed-out minimum** (500 by default).
 
 ## HP numbers
 
@@ -23,7 +23,7 @@ Damaged units get their HP, e.g. `734/1000`, just right of BAR's health bar (BAR
 
 - Follow the built-in **Health Bars** settings (scale, thickness, variable sizes, display when GUI hidden), and use its defaults when it's turned off, so they show either way.
 - Hide when the bar does: full health, units under construction, enemy units whose damage is hidden.
-- Have a fixed size on screen, like the damage numbers (**HP number size** changes it), and hide once the bar is too thin to read when zoomed far out.
+- Are sized to the bar and fade with it, so they only appear once you're zoomed in enough to read them. **HP number size** makes them bigger and readable from further out.
 
 Damage and healing numbers start just above the health bar, so the two don't overlap.
 
