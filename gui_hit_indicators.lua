@@ -3,7 +3,7 @@ local widget = widget ---@type Widget
 function widget:GetInfo()
 	return {
 		name = "Hit Indicators",
-		desc = "Floating damage and healing numbers, colored by hit type: flanking bonus, weapon strong or weak against the target's armor class, splash, reduced hits, EMP and healing. Shows your allyteam's units (everyone's when spectating with full view). Options in Settings > Plugin.",
+		desc = "Floating damage and healing numbers, colored by hit type: flanking bonus, weapon strong or weak against the target's armor class, splash, reduced hits, EMP and healing. Also HP numbers beside health bars. Options in Settings > Plugin.",
 		author = "Omar",
 		date = "2026-12-02",
 		license = "GNU GPL, v2 or later",
@@ -38,6 +38,13 @@ end
 --
 -- Widgets only receive hits on units of the allyteam they can read: your own
 -- team and allies as a player, everyone as a full-view spectator.
+--
+-- HP numbers sit to the right of BAR's health bar (its % sits to the left). The
+-- bar's place and size follow Health Bars GL4: a camera-facing bar at unit height
+-- + 3 + 24 * scale, 2 * 2.56 * 4 * scale wide and thickness * 4 * scale tall, with
+-- scale = barScale (* a per-unit size when "variable sizes" is on), fading out
+-- between 3200 and 3800 elmos. Its settings are read from WG.healthbars when that
+-- widget is on, and its defaults used when it is off, so HP numbers show either way.
 --------------------------------------------------------------------------------
 
 local STRONG_RATIO = 1.5 -- armor-class damage / default damage at or above this: strong
@@ -57,6 +64,16 @@ local BASELINE_STALE = 0.75 -- a unit not sampled for this long starts a fresh b
 
 local ZOOM_NEAR = 1500 -- camera distance (elmos) where the zoomed-out minimum starts to apply
 local ZOOM_FAR = 4500 -- camera distance where it applies fully
+
+-- Health Bars GL4 geometry (luaui/Widgets/gui_healthbars_gl4.lua and its shaders)
+local BAR_WIDTH = 2.56 -- half width, in bar units
+local BAR_SCALE = 4.0 -- bar units to elmos
+local BAR_ABOVE_UNIT = 24 -- elmos above the unit's height, times the bar scale
+local BAR_HEIGHT_OFFSET = 3
+local BAR_FADE_START, BAR_FADE_END, BAR_MIN_ALPHA = 3200, 3800, 0.2
+local BAR_FULL = 0.999 -- the bar (and the HP number) hides above this share of max health
+local HP_REFRESH_INTERVAL = 0.1 -- seconds between refreshes of the on-screen unit list
+local HP_MIN_FONT, HP_MAX_FONT = 7, 26 -- pixels; smaller than the minimum is not drawn
 
 --------------------------------------------------------------------------------
 -- Options
@@ -144,7 +161,11 @@ local config = {
 	includeAllies = true,
 	showLabels = true,
 	zoomFilter = true,
+	showHP = true,
+	hpShowMax = true,
+	color_hp = "White",
 	textSize = 1.0,
+	hpTextSize = 1.0,
 	duration = 1.2,
 	minDamage = 0,
 	zoomMinDamage = 500,
@@ -171,6 +192,16 @@ local BOOLS = {
 		name = "Fewer numbers when zoomed out",
 		description = "The further the camera is from a hit, the bigger it must be to show (see Zoomed-out minimum).",
 	},
+	{
+		key = "showHP",
+		name = "HP numbers on health bars",
+		description = "Current health beside each health bar, on the side opposite BAR's %. Shows even with BAR's health bars turned off, and follows their scale, thickness and size settings.",
+	},
+	{
+		key = "hpShowMax",
+		name = "Show max HP",
+		description = "Show HP as 1234/2000 instead of 1234.",
+	},
 }
 
 local SLIDERS = {
@@ -181,6 +212,14 @@ local SLIDERS = {
 		max = 2.5,
 		step = 0.1,
 		description = "Size of the numbers.",
+	},
+	{
+		key = "hpTextSize",
+		name = "HP number size",
+		min = 0.5,
+		max = 3,
+		step = 0.1,
+		description = "Size of the HP numbers relative to the health bar. Bigger numbers also stay readable further out (numbers under 7 pixels are hidden).",
 	},
 	{
 		key = "duration",
@@ -232,6 +271,8 @@ local spGetUnitFlanking = Spring.GetUnitFlanking
 local spGetUnitArmored = Spring.GetUnitArmored
 local spGetUnitVectors = Spring.GetUnitVectors
 local spGetVisibleUnits = Spring.GetVisibleUnits
+local spGetUnitViewPosition = Spring.GetUnitViewPosition
+local spGetCameraVectors = Spring.GetCameraVectors
 local spGetCameraPosition = Spring.GetCameraPosition
 local spWorldToScreenCoords = Spring.WorldToScreenCoords
 local spIsSphereInView = Spring.IsSphereInView
@@ -263,6 +304,12 @@ local healSampleTimer = 0
 local healTrack = {} -- unitID -> { health, maxHealth, time, pending, pendingSince }
 local damageSince = {} -- unitID -> damage taken since the last health sample
 
+local hpUnits = {} -- units on screen, refreshed every HP_REFRESH_INTERVAL
+local hpRefreshTimer = HP_REFRESH_INTERVAL
+local barSizeCache = {} -- unitDefID -> Health Bars GL4 per-unit size multiplier
+-- Health Bars GL4 settings, read every frame (its defaults when it is off)
+local hbScale, hbHeight, hbVariable, hbWhenGuiHidden = 1, 0.9, true, false
+
 --------------------------------------------------------------------------------
 -- Definitions
 --------------------------------------------------------------------------------
@@ -280,6 +327,46 @@ local function getUnitInfo(unitDefID)
 		unitInfoCache[unitDefID] = info
 	end
 	return info
+end
+
+local function readHealthBarSettings()
+	local hb = WG.healthbars
+	hbScale = (hb and hb.getScale and hb.getScale()) or 1
+	hbHeight = (hb and hb.getHeight and hb.getHeight()) or 0.9
+	if hb and hb.getVariableSizes then
+		hbVariable = hb.getVariableSizes() and true or false
+	else
+		hbVariable = true
+	end
+	hbWhenGuiHidden = (hb and hb.getDrawWhenGuiHidden and hb.getDrawWhenGuiHidden()) or false
+end
+
+-- Health Bars GL4's per-unit size, used when "variable sizes" is on (same formula).
+local function barSizeMultiplier(unitDefID)
+	local mult = barSizeCache[unitDefID]
+	if not mult then
+		local ud = UnitDefs[unitDefID]
+		local dims = Spring.GetUnitDefDimensions and Spring.GetUnitDefDimensions(unitDefID)
+		local radius = (dims and dims.radius) or 0
+		local power = (ud and ud.power) or 0
+		local health = (ud and ud.health) or 0
+		mult = mathMin(1.45, mathMax(0.85, radius / 150 + mathMin(0.6, power / 4000))) + mathMin(0.6, health / 22000)
+		barSizeCache[unitDefID] = mult
+	end
+	return mult
+end
+
+-- Scale of this unit's health bar, and the height of its bottom edge above the unit.
+local function barGeometry(unitDefID)
+	local scale = (hbVariable and barSizeMultiplier(unitDefID) or 1) * hbScale
+	local bottom = getUnitInfo(unitDefID).height + BAR_HEIGHT_OFFSET + BAR_ABOVE_UNIT * scale
+	return scale, bottom
+end
+
+-- Damage and healing numbers start just above the health bar.
+local function numbersHeight(unitDefID)
+	local scale, bottom = barGeometry(unitDefID)
+	return bottom + hbHeight * BAR_SCALE * scale + 4
 end
 
 -- WeaponDefs[].damages builds a new table on every access, so copy it once per weapon.
@@ -600,7 +687,7 @@ local function addEntry(unitID, unitDefID, typeIndex, amount, tags, flankMult, s
 	if not x then
 		return
 	end
-	local height = getUnitInfo(unitDefID).height
+	local height = numbersHeight(unitDefID)
 	entry = {
 		key = key,
 		unitID = unitID,
@@ -751,6 +838,17 @@ local function registerOptions()
 			end,
 		})
 	end
+	add({
+		id = OPTION_PREFIX .. "color_hp",
+		name = "HP number color",
+		description = "Color of the HP numbers beside health bars.",
+		type = "select",
+		options = PALETTE_NAMES,
+		value = paletteIndex(config.color_hp),
+		onchange = function(_, value)
+			config.color_hp = PALETTE_NAMES[value] or config.color_hp
+		end,
+	})
 	for _, slider in ipairs(SLIDERS) do
 		local key = slider.key
 		add({
@@ -846,6 +944,15 @@ function widget:Update(dt)
 		registerOptions()
 	end
 	clock = clock + dt
+	readHealthBarSettings()
+
+	if config.showHP then
+		hpRefreshTimer = hpRefreshTimer + dt
+		if hpRefreshTimer >= HP_REFRESH_INTERVAL then
+			hpRefreshTimer = 0
+			hpUnits = spGetVisibleUnits(ALL_UNITS, 30, false) or {}
+		end
+	end
 
 	if config.show_heal then
 		healSampleTimer = healSampleTimer + dt
@@ -882,8 +989,81 @@ local function minimumAt(distance)
 	return minimum
 end
 
+local function formatHP(value)
+	if value >= 10000 then
+		local text = strFormat("%.1fk", value / 1000)
+		return (text:gsub("%.0k$", "k"))
+	end
+	return tostring(mathFloor(value + 0.5))
+end
+
+-- HP beside each damaged unit's health bar, sized and faded like the bar.
+local function drawHPNumbers(font, camX, camY, camZ)
+	local vectors = spGetCameraVectors and spGetCameraVectors()
+	local right, up = vectors and vectors.right, vectors and vectors.up
+	if not (right and up) then
+		return
+	end
+	local c = PALETTE[config.color_hp] or PALETTE.White
+	for i = 1, #hpUnits do
+		local unitID = hpUnits[i]
+		local health, maxHealth, _, _, buildProgress = spGetUnitHealth(unitID)
+		if
+			health
+			and maxHealth
+			and maxHealth > 0
+			and health > 0
+			and health < maxHealth * BAR_FULL
+			and (buildProgress or 1) >= 1
+		then
+			local unitDefID = spGetUnitDefID(unitID)
+			local x, y, z
+			if spGetUnitViewPosition then
+				x, y, z = spGetUnitViewPosition(unitID)
+			end
+			if not x then
+				x, y, z = spGetUnitPosition(unitID)
+			end
+			if x and unitDefID then
+				local scale, bottom = barGeometry(unitDefID)
+				local barHeight = hbHeight * BAR_SCALE * scale
+				local by = y + bottom + barHeight * 0.5 -- vertical middle of the bar
+				local dx, dy, dz = x - camX, by - camY, z - camZ
+				local distance = mathSqrt(dx * dx + dy * dy + dz * dz)
+				local alpha = 1 - mathMin(1, mathMax(0, (distance - BAR_FADE_START) / (BAR_FADE_END - BAR_FADE_START)))
+				if alpha >= BAR_MIN_ALPHA then
+					-- just past the bar's right end
+					local offset = BAR_WIDTH * BAR_SCALE * scale + barHeight * 0.4
+					local ax, ay, az = x + right[1] * offset, by + right[2] * offset, z + right[3] * offset
+					local sx, sy = spWorldToScreenCoords(ax, ay, az)
+					local tx, ty = spWorldToScreenCoords(ax + up[1] * barHeight, ay + up[2] * barHeight, az + up[3] * barHeight)
+					local barPixels = mathSqrt((tx - sx) ^ 2 + (ty - sy) ^ 2)
+					local size = mathMin(HP_MAX_FONT * config.hpTextSize, barPixels * 1.3 * config.hpTextSize)
+					if size >= HP_MIN_FONT then
+						local text = formatHP(health)
+						if config.hpShowMax then
+							text = text .. "/" .. formatHP(maxHealth)
+						end
+						if font then
+							font:SetTextColor(c[1], c[2], c[3], alpha)
+							font:SetOutlineColor(0, 0, 0, alpha * 0.9)
+							font:Print(text, sx, sy, size, "vo")
+						else
+							gl.Color(c[1], c[2], c[3], alpha)
+							gl.Text(text, sx, sy, size, "vo")
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
 function widget:DrawScreen()
-	if #entries == 0 or spIsGUIHidden() then
+	local guiHidden = spIsGUIHidden()
+	local drawHP = config.showHP and #hpUnits > 0 and (not guiHidden or hbWhenGuiHidden)
+	local drawEntries = #entries > 0 and not guiHidden
+	if not (drawHP or drawEntries) then
 		return
 	end
 	local font = getFont()
@@ -895,7 +1075,10 @@ function widget:DrawScreen()
 	if font then
 		font:Begin()
 	end
-	for i = 1, #entries do
+	if drawHP then
+		drawHPNumbers(font, camX, camY, camZ)
+	end
+	for i = 1, (drawEntries and #entries or 0) do
 		local entry = entries[i]
 		local x, y, z = spGetUnitPosition(entry.unitID)
 		if x then

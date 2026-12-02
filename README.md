@@ -1,6 +1,6 @@
 # Hit Indicators
 
-A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows floating damage and healing numbers, with hits colored by **what kind of hit it was**.
+A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows floating damage and healing numbers, with hits colored by **what kind of hit it was**, and HP numbers beside health bars.
 
 | Type | Default color | Meaning |
 |---|---|---|
@@ -16,6 +16,16 @@ A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows float
 Labels combine, e.g. `240 FLANK x2.0 SPLASH 40%`. Hits of the same type on the same unit within about a third of a second add up into one number, so flamethrowers and beam lasers show a total instead of a wall of small numbers.
 
 Zoomed out, only big numbers show: the minimum rises with camera distance, up to the **Zoomed-out minimum** (500 by default).
+
+## HP numbers
+
+Damaged units get their HP, e.g. `734/1000`, just right of BAR's health bar (BAR's own % stays on the left). The numbers:
+
+- Follow the built-in **Health Bars** settings (scale, thickness, variable sizes, display when GUI hidden), and use its defaults when it's turned off, so they show either way.
+- Hide when the bar does: full health, units under construction, enemy units whose damage is hidden.
+- Are sized to the bar and fade with it, so they only appear once you're zoomed in enough to read them. **HP number size** makes them bigger and readable from further out.
+
+Damage and healing numbers start just above the health bar, so the two don't overlap.
 
 ## Whose hits you see
 
@@ -42,6 +52,7 @@ Under **Settings → Plugin → Hit Indicators**, all saved between games:
 - Allied players' units
 - Hit type labels
 - Fewer numbers when zoomed out
+- HP numbers on health bars, Show max HP, HP number color, HP number size
 - Text size
 - Duration
 - Minimum shown (checked after rapid hits are added up)
