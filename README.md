@@ -5,13 +5,13 @@ A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows float
 | Type | Default color | Meaning |
 |---|---|---|
 | Flank | Gold | Hit from a side the unit wasn't guarding. BAR's flanking bonus gives up to 2x damage. Labeled `FLANK x1.8`. |
-| Strong vs armor | Orange | The weapon does at least 1.5x its default damage to this unit's armor class, e.g. anti-air against aircraft. |
+| Strong vs armor | Gold | The weapon does at least 1.5x its default damage to this unit's armor class, e.g. anti-air against aircraft. |
 | Weak vs armor | Purple | The weapon does about 2/3 or less of its default damage to this armor class, e.g. a ground gun against aircraft. |
 | Splash | Pink | Caught in a blast aimed elsewhere. `SPLASH 40%` means 40% of a direct hit. |
 | Reduced | Grey | A building with its armor closed, or less than 75% of expected damage for a reason the widget can't see. |
 | EMP | Cyan | Paralyzer damage. |
 | Normal | White | Full damage, no modifiers. |
-| Healing | Green | `+120`: health a unit regained from repair, regeneration or healing. Not shown for buildings, or for idle regeneration under 2% of max health per second. |
+| Healing | Green | `+120`: health a unit regained from repair, regeneration or healing. Not shown for buildings, for units in their first 2 seconds (just built, spawned, resurrected, given or taken), or for idle regeneration under 2% of max health per second. |
 
 Labels combine, e.g. `240 FLANK x2.0 SPLASH 40%`. Hits of the same type on the same unit within about a third of a second add up into one number, so flamethrowers and beam lasers show a total instead of a wall of small numbers.
 

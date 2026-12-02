@@ -61,6 +61,8 @@ local HEAL_SAMPLE_INTERVAL = 0.25 -- seconds between health samples of units on 
 local HEAL_EMIT_INTERVAL = 1.0 -- healing adds up for this long before it is shown
 local HEAL_MIN_FRACTION = 0.02 -- shown only if at least this share of max health (skips idle regen)
 local BASELINE_STALE = 0.75 -- a unit not sampled for this long starts a fresh baseline
+local NEW_UNIT_QUIET = 2.0 -- seconds after a unit is created, finished, given or taken without healing numbers
+local COLORS_VERSION = 2 -- 2: "Strong vs armor" default changed from Orange to Gold
 
 local ZOOM_NEAR = 1500 -- camera distance (elmos) where the zoomed-out minimum starts to apply
 local ZOOM_FAR = 4500 -- camera distance where it applies fully
@@ -109,7 +111,7 @@ local HIT_TYPES = {
 		key = "strong",
 		name = "Strong vs armor",
 		tag = "STRONG",
-		color = "Orange",
+		color = "Gold",
 		description = "The weapon does extra damage to this unit's armor class (e.g. anti-air vs aircraft).",
 	},
 	{
@@ -303,6 +305,7 @@ local clock = 0
 local healSampleTimer = 0
 local healTrack = {} -- unitID -> { health, maxHealth, time, pending, pendingSince }
 local damageSince = {} -- unitID -> damage taken since the last health sample
+local quietUntil = {} -- unitID -> clock time until which new units show no healing
 
 local hpUnits = {} -- units on screen, refreshed every HP_REFRESH_INTERVAL
 local hpRefreshTimer = HP_REFRESH_INTERVAL
@@ -742,16 +745,20 @@ local function sampleHealing()
 			if health and maxHealth and maxHealth > 0 then
 				local track = healTrack[unitID]
 				local beingBuilt = (buildProgress or 1) < 1
+				-- under construction, or just created/finished/given: health rising is not healing
+				local fresh = beingBuilt or (quietUntil[unitID] or 0) > clock
 				if
 					not track
-					or beingBuilt
+					or fresh
+					or track.building -- first sample after construction ended: start counting from here
 					or (clock - track.time) > BASELINE_STALE
 					or track.maxHealth ~= maxHealth -- XP raised max health: rescaled, not healed
 				then
 					track = track or { pending = 0, pendingSince = clock }
 					healTrack[unitID] = track
 					track.health, track.maxHealth, track.time = health, maxHealth, clock
-					if beingBuilt then
+					track.building = beingBuilt
+					if fresh then
 						track.pending = 0
 					end
 				else
@@ -780,6 +787,11 @@ local function sampleHealing()
 		if clock - track.time > 5 then
 			healTrack[unitID] = nil
 			damageSince[unitID] = nil
+		end
+	end
+	for unitID, untilTime in pairs(quietUntil) do
+		if untilTime <= clock then
+			quietUntil[unitID] = nil
 		end
 	end
 end
@@ -912,6 +924,32 @@ end
 function widget:UnitDestroyed(unitID)
 	healTrack[unitID] = nil
 	damageSince[unitID] = nil
+	quietUntil[unitID] = nil
+end
+
+-- New units (built, spawned, resurrected, given or taken) show no healing for a moment.
+local function quietNewUnit(unitID)
+	quietUntil[unitID] = clock + NEW_UNIT_QUIET
+	local track = healTrack[unitID]
+	if track then
+		track.pending = 0
+	end
+end
+
+function widget:UnitCreated(unitID)
+	quietNewUnit(unitID)
+end
+
+function widget:UnitFinished(unitID)
+	quietNewUnit(unitID)
+end
+
+function widget:UnitGiven(unitID)
+	quietNewUnit(unitID)
+end
+
+function widget:UnitTaken(unitID)
+	quietNewUnit(unitID)
 end
 
 function widget:UnitDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, weaponDefID)
@@ -1128,6 +1166,7 @@ function widget:GetConfigData()
 	for k, v in pairs(config) do
 		data[k] = v
 	end
+	data.colorsVersion = COLORS_VERSION
 	return data
 end
 
@@ -1141,6 +1180,10 @@ function widget:SetConfigData(data)
 	end
 	if data.color_reduced == nil and data.color_glancing ~= nil then
 		data.color_reduced = data.color_glancing
+	end
+	-- "Strong vs armor" used to default to Orange: settings saved before then move to the new Gold
+	if (data.colorsVersion or 1) < COLORS_VERSION and data.color_strong == "Orange" then
+		data.color_strong = "Gold"
 	end
 	for k, default in pairs(config) do
 		local value = data[k]
