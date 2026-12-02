@@ -203,7 +203,7 @@ local BOOLS = {
 	{
 		key = "showLabels",
 		name = "Hit type labels",
-		description = "Add FLANK / STRONG / RESISTED / SPLASH / REDUCED / EMP after the number.",
+		description = "Add FLANK / x1.5 (strong vs armor) / RESISTED / SPLASH / REDUCED / EMP after the number.",
 	},
 	{
 		key = "zoomFilter",
@@ -647,10 +647,10 @@ end
 
 local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
 	local tags = {}
-	local flankMult, splashMult = 1, 1
+	local flankMult, splashMult, strongMult = 1, 1, 1
 	if paralyzer then
 		tags.emp = true
-		return tags, flankMult, splashMult
+		return tags, flankMult, splashMult, strongMult
 	end
 
 	local info = getUnitInfo(unitDefID)
@@ -709,6 +709,7 @@ local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
 		local ratio = (damages.base > 0) and (listed / damages.base) or math.huge
 		if ratio >= STRONG_RATIO then
 			tags.strong = true
+			strongMult = ratio
 		elseif ratio <= WEAK_RATIO or kind == "land" then
 			tags.weak = true
 		end
@@ -731,7 +732,7 @@ local function classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
 	if not next(tags) then
 		tags.normal = true
 	end
-	return tags, flankMult, splashMult
+	return tags, flankMult, splashMult, strongMult
 end
 
 --------------------------------------------------------------------------------
@@ -785,6 +786,16 @@ local function buildText(entry)
 				text = text .. strFormat(" FLANK x%.1f", entry.flankMult)
 			elseif hitType.key == "splash" then
 				text = text .. strFormat(" SPLASH (%d%%)", mathFloor(entry.splashMult * 100 + 0.5))
+			elseif hitType.key == "strong" then
+				-- the weapon's damage to this armor class over its default damage
+				local mult = entry.strongMult
+				if mult >= 100 then
+					text = text .. " x100+"
+				elseif mult >= 10 then
+					text = text .. strFormat(" x%d", mathFloor(mult + 0.5))
+				else
+					text = text .. strFormat(" x%.1f", mult)
+				end
 			else
 				text = text .. " " .. hitType.tag
 			end
@@ -793,13 +804,15 @@ local function buildText(entry)
 	return text
 end
 
-local function addEntry(unitID, unitDefID, typeIndex, amount, tags, flankMult, splashMult)
+local function addEntry(unitID, unitDefID, typeIndex, amount, tags, flankMult, splashMult, strongMult)
+	strongMult = strongMult or 1
 	local key = unitID .. ":" .. typeIndex
 	local entry = entryByKey[key]
 	if entry and entry.age < MERGE_WINDOW then
 		entry.amount = entry.amount + amount
 		entry.flankMult = mathMax(entry.flankMult, flankMult)
 		entry.splashMult = mathMax(entry.splashMult, splashMult)
+		entry.strongMult = mathMax(entry.strongMult, strongMult)
 		for tagKey in pairs(tags) do
 			entry.tags[tagKey] = true
 		end
@@ -821,6 +834,7 @@ local function addEntry(unitID, unitDefID, typeIndex, amount, tags, flankMult, s
 		amount = amount,
 		flankMult = flankMult,
 		splashMult = splashMult,
+		strongMult = strongMult,
 		tags = tags,
 		age = 0,
 		height = height,
@@ -1090,7 +1104,7 @@ function widget:UnitDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, weap
 		return
 	end
 
-	local tags, flankMult, splashMult = classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
+	local tags, flankMult, splashMult, strongMult = classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
 	local typeIndex
 	for i, hitType in ipairs(HIT_TYPES) do
 		if tags[hitType.key] and config["show_" .. hitType.key] then
@@ -1099,7 +1113,7 @@ function widget:UnitDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, weap
 		end
 	end
 	if typeIndex then
-		addEntry(unitID, unitDefID, typeIndex, damage, tags, flankMult, splashMult)
+		addEntry(unitID, unitDefID, typeIndex, damage, tags, flankMult, splashMult, strongMult)
 	end
 end
 
