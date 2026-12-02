@@ -1,4 +1,4 @@
-# Hit Indicators
+# Ultimate Damage Display
 
 A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows floating damage and healing numbers, with hits colored by **what kind of hit it was**, and HP numbers beside health bars.
 
@@ -36,17 +36,17 @@ The engine only gives widgets hit events for units they're allowed to read:
 
 ## Install
 
-Copy `gui_hit_indicators.lua` into your BAR data folder:
+Copy `gui_ultimate_damage_display.lua` into your BAR data folder:
 
 ```
-<BAR data>/LuaUI/Widgets/gui_hit_indicators/gui_hit_indicators.lua
+<BAR data>/LuaUI/Widgets/gui_ultimate_damage_display/gui_ultimate_damage_display.lua
 ```
 
-Then enable **Hit Indicators** in the widget list (or run `/luaui reload` in game).
+Then enable **Ultimate Damage Display** in the widget list (or run `/luaui reload` in game).
 
 ## Options
 
-Under **Settings → Plugin → Hit Indicators**, all saved between games:
+Under **Settings → Plugin → Ultimate Damage Display**, all saved between games:
 
 - An on/off toggle and a color choice for each hit type and for healing (all on by default)
 - Allied players' units

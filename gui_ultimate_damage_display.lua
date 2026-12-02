@@ -2,7 +2,7 @@ local widget = widget ---@type Widget
 
 function widget:GetInfo()
 	return {
-		name = "Hit Indicators",
+		name = "Ultimate Damage Display",
 		desc = "Floating damage and healing numbers, colored by hit type: flanking bonus, weapon strong or weak against the target's armor class, splash, reduced hits, EMP and healing. Also HP numbers beside health bars. Options in Settings > Plugin.",
 		author = "Omar",
 		date = "2026-12-02",
@@ -79,8 +79,8 @@ local HP_MIN_FONT, HP_MAX_FONT = 7, 26 -- pixels; smaller than the minimum is no
 -- Options
 --------------------------------------------------------------------------------
 
-local WIDGET_NAME = "Hit Indicators"
-local OPTION_PREFIX = "hit_indicators__"
+local WIDGET_NAME = "Ultimate Damage Display"
+local OPTION_PREFIX = "ultimate_damage_display__"
 
 local PALETTE_NAMES = { "White", "Gold", "Orange", "Red", "Pink", "Purple", "Blue", "Cyan", "Green", "Grey" }
 local PALETTE = {
