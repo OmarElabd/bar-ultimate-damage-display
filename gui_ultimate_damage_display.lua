@@ -52,7 +52,8 @@ end
 -- Widgets only receive hits on units of the allyteam they can read: your own
 -- team and allies as a player, everyone as a full-view spectator.
 --
--- HP numbers sit to the right of BAR's health bar (its % sits to the left). The
+-- HP numbers sit to the right of BAR's health bar (its % sits to the left), at a
+-- fixed size on screen, like the damage numbers. The
 -- bar's place and size follow Health Bars GL4: a camera-facing bar at unit height
 -- + 3 + 24 * scale, 2 * 2.56 * 4 * scale wide and thickness * 4 * scale tall, with
 -- scale = barScale (* a per-unit size when "variable sizes" is on), fading out
@@ -75,7 +76,7 @@ local HEAL_EMIT_INTERVAL = 1.0 -- healing adds up for this long before it is sho
 local HEAL_MIN_FRACTION = 0.02 -- shown only if at least this share of max health (skips idle regen)
 local BASELINE_STALE = 0.75 -- a unit not sampled for this long starts a fresh baseline
 local NEW_UNIT_QUIET = 2.0 -- seconds after a unit is created, finished, given or taken without healing numbers
-local COLORS_VERSION = 2 -- 2: "Strong vs armor" default changed from Orange to Gold
+local COLORS_VERSION = 3 -- 2: "Strong vs armor" Orange -> Gold; 3: "Weak vs armor" Purple -> Grey, "Splash" Pink -> Yellow
 
 local ZOOM_NEAR = 1500 -- camera distance (elmos) where the zoomed-out minimum starts to apply
 local ZOOM_FAR = 4500 -- camera distance where it applies fully
@@ -88,7 +89,8 @@ local BAR_HEIGHT_OFFSET = 3
 local BAR_FADE_START, BAR_FADE_END, BAR_MIN_ALPHA = 3200, 3800, 0.2
 local BAR_FULL = 0.999 -- the bar (and the HP number) hides above this share of max health
 local HP_REFRESH_INTERVAL = 0.1 -- seconds between refreshes of the on-screen unit list
-local HP_MIN_FONT, HP_MAX_FONT = 7, 26 -- pixels; smaller than the minimum is not drawn
+local HP_FONT_SIZE = 13 -- pixels at 1080p, times "HP number size"; the same at any zoom
+local HP_MIN_BAR_PIXELS = 2.5 -- no HP number once the bar is thinner than this (far zoomed out)
 
 --------------------------------------------------------------------------------
 -- Options
@@ -97,9 +99,10 @@ local HP_MIN_FONT, HP_MAX_FONT = 7, 26 -- pixels; smaller than the minimum is no
 local WIDGET_NAME = "Ultimate Damage Display"
 local OPTION_PREFIX = "ultimate_damage_display__"
 
-local PALETTE_NAMES = { "White", "Gold", "Orange", "Red", "Pink", "Purple", "Blue", "Cyan", "Green", "Grey" }
+local PALETTE_NAMES = { "White", "Yellow", "Gold", "Orange", "Red", "Pink", "Purple", "Blue", "Cyan", "Green", "Grey" }
 local PALETTE = {
 	White = { 1, 1, 1 },
+	Yellow = { 1, 1, 0.25 },
 	Gold = { 1, 0.82, 0.2 },
 	Orange = { 1, 0.55, 0.15 },
 	Red = { 1, 0.25, 0.2 },
@@ -131,14 +134,14 @@ local HIT_TYPES = {
 		key = "weak",
 		name = "Weak vs armor",
 		tag = "RESISTED",
-		color = "Purple",
+		color = "Grey",
 		description = "The weapon does reduced damage to this unit's armor class (e.g. a ground gun vs aircraft).",
 	},
 	{
 		key = "splash",
 		name = "Splash hits",
 		tag = "SPLASH",
-		color = "Pink",
+		color = "Yellow",
 		description = "Caught in a blast aimed elsewhere. The % is how much of a direct hit it did.",
 	},
 	{
@@ -234,7 +237,7 @@ local SLIDERS = {
 		min = 0.5,
 		max = 3,
 		step = 0.1,
-		description = "Size of the HP numbers relative to the health bar. Bigger numbers also stay readable further out (numbers under 7 pixels are hidden).",
+		description = "Size of the HP numbers. They stay the same size at any zoom.",
 	},
 	{
 		key = "duration",
@@ -343,6 +346,8 @@ local function getUnitInfo(unitDefID)
 			-- buildings (factories, defenses, walls...) never show healing
 			isBuilding = ud ~= nil and (ud.isBuilding or ud.isFactory or ud.isImmobile) and true or false,
 			isCommander = ud ~= nil and ud.customParams ~= nil and ud.customParams.iscommander ~= nil,
+			-- walls (dragon's teeth, fortification walls: customParams.objectify): no damage numbers
+			isWall = ud ~= nil and ud.customParams ~= nil and ud.customParams.objectify ~= nil,
 		}
 		unitInfoCache[unitDefID] = info
 	end
@@ -779,7 +784,7 @@ local function buildText(entry)
 			if hitType.key == "flank" then
 				text = text .. strFormat(" FLANK x%.1f", entry.flankMult)
 			elseif hitType.key == "splash" then
-				text = text .. strFormat(" SPLASH %d%%", mathFloor(entry.splashMult * 100 + 0.5))
+				text = text .. strFormat(" SPLASH (%d%%)", mathFloor(entry.splashMult * 100 + 0.5))
 			else
 				text = text .. " " .. hitType.tag
 			end
@@ -1081,6 +1086,9 @@ function widget:UnitDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, weap
 	if not fullView and not config.includeAllies and unitTeam ~= myTeamID then
 		return
 	end
+	if getUnitInfo(unitDefID).isWall then
+		return
+	end
 
 	local tags, flankMult, splashMult = classify(unitID, unitDefID, damage, paralyzer, weaponDefID)
 	local typeIndex
@@ -1195,8 +1203,8 @@ local function drawHPNumbers(font, camX, camY, camZ)
 					local sx, sy = spWorldToScreenCoords(ax, ay, az)
 					local tx, ty = spWorldToScreenCoords(ax + up[1] * barHeight, ay + up[2] * barHeight, az + up[3] * barHeight)
 					local barPixels = mathSqrt((tx - sx) ^ 2 + (ty - sy) ^ 2)
-					local size = mathMin(HP_MAX_FONT * config.hpTextSize, barPixels * 1.3 * config.hpTextSize)
-					if size >= HP_MIN_FONT then
+					local size = HP_FONT_SIZE * config.hpTextSize * (vsy / 1080)
+					if barPixels >= HP_MIN_BAR_PIXELS then
 						local text = formatHP(health)
 						if config.hpShowMax then
 							text = text .. "/" .. formatHP(maxHealth)
@@ -1297,9 +1305,18 @@ function widget:SetConfigData(data)
 	if data.color_reduced == nil and data.color_glancing ~= nil then
 		data.color_reduced = data.color_glancing
 	end
-	-- "Strong vs armor" used to default to Orange: settings saved before then move to the new Gold
-	if (data.colorsVersion or 1) < COLORS_VERSION and data.color_strong == "Orange" then
+	-- defaults that changed: settings saved before then move to the new color
+	local savedVersion = data.colorsVersion or 1
+	if savedVersion < 2 and data.color_strong == "Orange" then
 		data.color_strong = "Gold"
+	end
+	if savedVersion < 3 then
+		if data.color_weak == "Purple" then
+			data.color_weak = "Grey"
+		end
+		if data.color_splash == "Pink" then
+			data.color_splash = "Yellow"
+		end
 	end
 	for k, default in pairs(config) do
 		local value = data[k]

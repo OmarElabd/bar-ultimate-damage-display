@@ -6,14 +6,14 @@ A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows float
 |---|---|---|
 | Flank | Gold | Hit from a side the unit wasn't guarding. BAR's flanking bonus gives up to 2x damage. Labeled `FLANK x1.8`. |
 | Strong vs armor | Gold | The weapon does at least 1.5x its default damage to this unit's armor class, e.g. anti-air against aircraft. |
-| Weak vs armor | Purple | The weapon does about 2/3 or less of its default damage to this armor class, e.g. a ground gun against aircraft. |
-| Splash | Pink | Caught in a blast aimed elsewhere. `SPLASH 40%` means 40% of a direct hit. |
+| Weak vs armor | Grey | The weapon does about 2/3 or less of its default damage to this armor class, e.g. a ground gun against aircraft. |
+| Splash | Yellow | Caught in a blast aimed elsewhere. `SPLASH (40%)` means 40% of a direct hit. |
 | Reduced | Grey | A building with its armor closed, or less than 75% of expected damage for a reason the widget can't see. |
 | EMP | Cyan | Paralyzer damage. |
 | Normal | White | Full damage, no modifiers. |
 | Healing | Green | `+120`: health a unit regained from repair, regeneration or healing. Not shown for buildings, for units in their first 2 seconds (just built, spawned, resurrected, given or taken), or for idle regeneration under 2% of max health per second. |
 
-Labels combine, e.g. `240 FLANK x2.0 SPLASH 40%`. Hits of the same type on the same unit within about a third of a second add up into one number, so flamethrowers and beam lasers show a total instead of a wall of small numbers.
+Labels combine, e.g. `240 FLANK x2.0 SPLASH (40%)`. Hits on walls (dragon's teeth, fortification walls) show no numbers. Hits of the same type on the same unit within about a third of a second add up into one number, so flamethrowers and beam lasers show a total instead of a wall of small numbers.
 
 Zoomed out, only big numbers show: the minimum rises with camera distance, up to the **Zoomed-out minimum** (500 by default).
 
@@ -23,7 +23,7 @@ Damaged units get their HP, e.g. `734/1000`, just right of BAR's health bar (BAR
 
 - Follow the built-in **Health Bars** settings (scale, thickness, variable sizes, display when GUI hidden), and use its defaults when it's turned off, so they show either way.
 - Hide when the bar does: full health, units under construction, enemy units whose damage is hidden.
-- Are sized to the bar and fade with it, so they only appear once you're zoomed in enough to read them. **HP number size** makes them bigger and readable from further out.
+- Have a fixed size on screen, like the damage numbers (**HP number size** changes it), and hide once the bar is too thin to read when zoomed far out.
 
 Damage and healing numbers start just above the health bar, so the two don't overlap.
 
