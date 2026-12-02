@@ -152,7 +152,7 @@ local HIT_TYPES = {
 		name = "Healing",
 		tag = nil,
 		color = "Green",
-		description = "Health regained from repair, regeneration or healing, shown as +number. Idle regeneration under 2% of max health per second is left out.",
+		description = "Health regained by units from repair, regeneration or healing, shown as +number. Not shown for buildings, or for idle regeneration under 2% of max health per second.",
 	},
 }
 local HEAL_TYPE_INDEX = #HIT_TYPES
@@ -323,6 +323,8 @@ local function getUnitInfo(unitDefID)
 			canFlank = ud ~= nil and (ud.flankingBonusMode or 0) > 0 and (ud.flankingBonusMax or 1) > 1.001,
 			flankMax = (ud and ud.flankingBonusMax) or 1,
 			height = (ud and ud.height) or 30,
+			-- buildings (factories, defenses, walls...) never show healing
+			isBuilding = ud ~= nil and (ud.isBuilding or ud.isFactory or ud.isImmobile) and true or false,
 		}
 		unitInfoCache[unitDefID] = info
 	end
@@ -734,7 +736,8 @@ local function sampleHealing()
 	for i = 1, #units do
 		local unitID = units[i]
 		local unitTeam = spGetUnitTeam(unitID)
-		if unitTeam and canShowUnit(unitID, unitTeam) then
+		local unitDefID = spGetUnitDefID(unitID)
+		if unitTeam and unitDefID and not getUnitInfo(unitDefID).isBuilding and canShowUnit(unitID, unitTeam) then
 			local health, maxHealth, _, _, buildProgress = spGetUnitHealth(unitID)
 			if health and maxHealth and maxHealth > 0 then
 				local track = healTrack[unitID]
@@ -765,7 +768,7 @@ local function sampleHealing()
 
 				if track.pending > 0 and (clock - track.pendingSince) >= HEAL_EMIT_INTERVAL then
 					if track.pending >= maxHealth * HEAL_MIN_FRACTION and config.show_heal then
-						addEntry(unitID, spGetUnitDefID(unitID), HEAL_TYPE_INDEX, track.pending, {}, 1, 1)
+						addEntry(unitID, unitDefID, HEAL_TYPE_INDEX, track.pending, {}, 1, 1)
 					end
 					track.pending = 0
 				end

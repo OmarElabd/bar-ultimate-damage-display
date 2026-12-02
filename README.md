@@ -11,7 +11,7 @@ A [Beyond All Reason](https://www.beyondallreason.info/) widget that shows float
 | Reduced | Grey | A building with its armor closed, or less than 75% of expected damage for a reason the widget can't see. |
 | EMP | Cyan | Paralyzer damage. |
 | Normal | White | Full damage, no modifiers. |
-| Healing | Green | `+120`: health regained from repair, regeneration or healing. Idle regeneration under 2% of max health per second is left out. |
+| Healing | Green | `+120`: health a unit regained from repair, regeneration or healing. Not shown for buildings, or for idle regeneration under 2% of max health per second. |
 
 Labels combine, e.g. `240 FLANK x2.0 SPLASH 40%`. Hits of the same type on the same unit within about a third of a second add up into one number, so flamethrowers and beam lasers show a total instead of a wall of small numbers.
 
