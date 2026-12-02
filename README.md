@@ -88,7 +88,7 @@ Mounted weapons only count if the target is within their range.
 ### Limits
 
 - Hits show as plain white numbers when the attacker isn't visible, when it died while its shot was in flight, or when none of its weapons fit (e.g. cluster sub-munitions).
-- When two of a unit's weapons could both explain a hit, it picks the one closest to normal damage. In a simulated run over every BAR unit, about 1 in 8 real 40% splashes from units with several weapons were read as a hit from another weapon (no false labels on direct hits).
+- When two of a unit's weapons could both explain a hit, it picks the one closest to normal damage. In a simulated run over every BAR unit, 65 of 539 real 40% splashes (12%, all from units with several weapons) were read as a hit from another weapon. Direct hits got no false labels.
 - Weapons with `edgeEffectiveness = 1` splash at full damage, so their splash can't be told apart from a direct hit.
 - Healing is only tracked for units on screen, so a unit repaired off screen shows nothing when you scroll back to it.
 
