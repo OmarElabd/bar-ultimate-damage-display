@@ -1,0 +1,10 @@
+{
+	"id": "gui_ultimate_damage_display",
+	"version": "1.0.0",
+	"display_name": "Ultimate Damage Display",
+	"author": "OmarElabd",
+	"discord_link": "",
+	"github_link": "https://github.com/OmarElabd/bar-ultimate-damage-display",
+	"description": "Floating damage and healing numbers colored by hit type (flanking, strong or weak vs armor, splash, reduced, EMP, healing), plus HP numbers beside health bars.",
+	"last_updated": "2026-12-04T05:18:47.000Z"
+}
